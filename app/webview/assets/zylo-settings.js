@@ -700,12 +700,20 @@ function skyLimit(params,history,manager){
   dialog.action('Compact and continue',()=>run(true),true);dialog.action('Fork',()=>run(false));dialog.action('Stop',()=>dialog.close());
   if(remember.checked&&(!previous?.auto||Date.now()-previous.auto>60000))run(true).then(()=>{if(!dialog.open){state.open=false;dialog.remove()}});else dialog.showModal();
 }
+function shouldAnnounceCompletion(threadId, history, manager) {
+  // The turn hook runs before Codex discards events for unknown conversations.
+  // A newly spawned agent may have metadata only in the thread cache.
+  const thread = manager?.threadsById?.get(threadId);
+  if (!history && !thread) return false;
+  return ![history, thread].some(entry => entry?.source?.subAgent != null || entry?.isSubagentSource);
+}
 window.zyloTask=(kind,params,history,manager)=>{
   try{
     const error=params?.turn?.error||params?.error;
     handleLimit(kind,params,history,manager);
     if(kind==='errorOnly')return;
     if(kind==='complete')kind=params.turn.status==='failed'||error?'error':params.turn.status==='completed'?'done':'idle';
+    if(kind==='done'&&!shouldAnnounceCompletion(params.threadId,history,manager))return;
     skyStatus(kind,params?.collaborationMode?.settings?.model||params?.model||params?.toModel,params?.effort||params?.collaborationMode?.settings?.reasoning_effort,history?.title);
   }catch{}
 };
