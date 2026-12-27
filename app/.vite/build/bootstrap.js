@@ -140,6 +140,7 @@
       var known = allModelIds(prov.id);
       var en = parseEnabledModels(o.enabledModels, known);
       o.enabledModels = en.join(',');
+      if (en.indexOf(o.discordModel) < 0) o.discordModel = 'auto';
       if (known.indexOf(o.model) < 0 || en.indexOf(o.model) < 0) o.model = en[0] || prov.model || known[0] || MODEL_IDS[0];
       return o;
     }
@@ -168,6 +169,7 @@
       account: 'Local user',
       plan: 'free',
       discordRpc: 'on',
+      discordModel: 'auto',
       discordClientId: '1582076265010045011',
       discordDetails: '',
       discordState: '',
@@ -197,33 +199,49 @@
       s = sanitizeSettings(s);
       fs.mkdirSync(dir, { recursive: true });
       var old = '';
-      try { old = fs.readFileSync(cfgPath, 'utf8'); } catch (e) {}
-      try {
-        if (old && !fs.existsSync(cfgPath + '.bak-zylo')) fs.writeFileSync(cfgPath + '.bak-zylo', old);
-      } catch (e) {}
+      try { old = fs.readFileSync(cfgPath, 'utf8'); } catch (e) { if (e.code !== 'ENOENT') throw e; }
+      if (old && !fs.existsSync(cfgPath + '.bak-zylo')) fs.writeFileSync(cfgPath + '.bak-zylo', old);
       // Keep everything the app wrote; only replace our keys and provider block.
       var prov = s.provider || readProvider();
       var pid = /^[a-z0-9_]{1,64}$/.test(prov.id || '') ? prov.id : DEFAULT_PROVIDER.id;
       var keep = [];
       var seenSection = false;
       var skipping = false;
+      var multiline = '';
       var lines = (old || '').replace(/\r\n/g, '\n').split('\n');
       for (var i = 0; i < lines.length; i++) {
         var line = lines[i];
+        // A bracketed line inside a TOML string is data, not a table boundary.
+        var inString = !!multiline;
+        for (var j = 0; j < line.length; j++) {
+          var ch = line[j];
+          if (!multiline && ch === '#') break;
+          if (multiline) {
+            if (ch === '\\' && multiline[0] === '"') { j++; continue; }
+            if (line.startsWith(multiline, j)) {
+              j += multiline.length - 1;
+              if (multiline.length === 3) while (line[j + 1] === ch) j++;
+              multiline = '';
+            }
+          } else if (ch === '"' || ch === "'") {
+            multiline = line.startsWith(ch.repeat(3), j) ? ch.repeat(3) : ch;
+            j += multiline.length - 1;
+          }
+        }
+        if (inString) { if (!skipping) keep.push(line); continue; }
         if (line.trim() === '# Managed by the Zylo settings panel (Codex desktop).') continue;
-        var sec = line.match(/^\s*\[([^\]]+)\]\s*$/);
+        var sec = line.slice(0, j).match(/^\s*\[(.+)\]\s*$/);
         if (sec) {
           seenSection = true;
           var name = sec[1].trim();
-          skipping = name === 'model_providers.xingchiapi' || name.indexOf('model_providers.xingchiapi.') === 0
-            || name.indexOf('model_providers.zylo_') === 0
-            || name === 'model_providers.' + pid || name.indexOf('model_providers.' + pid + '.') === 0;
+          skipping = name === 'model_providers.' + pid || name === 'model_providers.' + pid + '.http_headers';
         }
         if (skipping) continue;
         if (!seenSection && /^\s*(model|model_provider)\s*=/.test(line)) continue;
         keep.push(line);
       }
-      var body = keep.join('\n').replace(/\n{3,}/g, '\n\n').trim();
+      if (multiline) throw Error('Unclosed string in config.toml');
+      var body = keep.join('\n').trim();
       var pname = String(prov.name || DEFAULT_PROVIDER.name).trim() || DEFAULT_PROVIDER.name;
       var baseUrl = cleanUrl(prov.baseUrl || s.baseUrl || DEFAULT_PROVIDER.baseUrl);
       var apiKey = prov.apiKey != null ? prov.apiKey : (s.apiKey || '');
@@ -266,19 +284,14 @@
         return Buffer.concat([head, body]);
       }
       function prettyModel(m) {
-        var map = {
-          'gpt-6.3-astra': 'GPT-6.3 Astra', 'gpt-6.2-astra': 'GPT-6.2 Astra', 'gpt-6.2-sol': 'GPT-6.2 Sol',
-          'gpt-6.1-terra': 'GPT-6.1 Terra', 'gpt-6.1-sol': 'GPT-6.1 Sol',
-          'gpt-6-astra': 'GPT-6 Astra', 'gpt-6-sol': 'GPT-6 Sol', 'gpt-6-luna': 'GPT-6 Luna', 'gpt-6': 'GPT-6',
-          'gpt-5.6-terra': 'GPT-5.6 Terra', 'gpt-5.6-sol': 'GPT-5.6 Sol', 'gpt-5.6-luna': 'GPT-5.6 Luna', 'gpt-5.6': 'GPT-5.6',
-          'gpt-5.5': 'GPT-5.5', 'gpt-5.4': 'GPT-5.4', 'gpt-5.4-mini': 'GPT-5.4 Mini',
-          'gpt-5.3-codex-spark': 'GPT-5.3 Codex Spark', 'codex-auto-review': 'Codex Auto Review', 'gpt-5.2': 'GPT-5.2'
-        };
-        return map[m] || m || 'GPT-6.1 Terra';
+        return Object.hasOwn(MODEL_LABELS, m) ? MODEL_LABELS[m] : m || MODEL_IDS[0];
+      }
+      function presenceModel(cfg) {
+        return cfg.discordModel && cfg.discordModel !== 'auto' ? cfg.discordModel : activeModel || cfg.model;
       }
       function activity(cfg) {
         var act = {
-          state: ('Using: '+prettyModel(activeModel||cfg.model).replace(/^GPT-/i,'Gpt ')+(activeEffort?' '+activeEffort:'')+(cfg.discordState?' | '+cfg.discordState:'')).slice(0,128),
+          state: ('Using: '+prettyModel(presenceModel(cfg)).replace(/^GPT-/i,'Gpt ')+(activeEffort?' '+activeEffort:'')+(cfg.discordState?' | '+cfg.discordState:'')).slice(0,128),
           timestamps: { start: Date.now() },
           instance: false
         };
@@ -361,6 +374,7 @@
         sock = null; ready = false; buf = Buffer.alloc(0);
       }
       function apply(cfg) {
+        clientCfg = cfg;
         var key = cfg && cfg.discordRpc === 'on' && cfg.discordClientId
           ? [cfg.discordClientId, cfg.discordDetails || '', cfg.discordState || '', cfg.model || ''].join('|')
           : '';
@@ -371,7 +385,6 @@
         currentKey = key;
         stop();
         if (!key) return;
-        clientCfg = cfg;
         active = true;
         connect();
       }
@@ -380,6 +393,7 @@
         status: function () {
           return {
             clientId: (clientCfg && clientCfg.discordClientId) || '',
+            model: clientCfg && presenceModel(clientCfg),
             asset: (clientCfg && clientCfg.discordLargeImage) || 'codex',
             connecting: active,
             ready: ready
@@ -1174,12 +1188,17 @@ if(u.pathname==='/sky'&&req.method==='POST'){sky.toggle();res.writeHead(204);res
             if (typeof incP.baseUrl === 'string') { var newBase = cleanUrl(incP.baseUrl); if (newBase) provP.baseUrl = newBase; }
             if (typeof incP.apiKey === 'string') provP.apiKey = incP.apiKey.trim();
             provP.userAgent = curP.userAgent;
-            writeProvider(provP);
             curP.provider = provP;
             curP.baseUrl = cleanUrl(provP.baseUrl);
             curP.apiKey = provP.apiKey;
             curP.wireApi = provP.wireApi;
             curP = sanitizeSettings(curP);
+            if ((incP.model && incP.model !== curP.model) || (incP.discordModel && incP.discordModel !== curP.discordModel)) {
+              res.writeHead(409, { 'content-type': 'application/json' });
+              res.end(JSON.stringify({ error: 'Model unavailable or disabled. Reopen Settings and choose an enabled model.' }));
+              return;
+            }
+            writeProvider(provP);
             fs.mkdirSync(dir, { recursive: true });
             fs.writeFileSync(profPath, JSON.stringify(curP, null, 2), 'utf8');
             if (zyloRelay) { zyloRelay.setEndpoint(curP.baseUrl); zyloRelay.set(curP.retry503 !== 'off'); }

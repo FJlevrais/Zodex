@@ -242,7 +242,7 @@ button[aria-label="Dictate"]:hover svg {color:var(--accent,currentColor)}
   }
 
   function planLabel(p) { return PLAN_LABEL[p] || (p ? p[0].toUpperCase() + p.slice(1) : 'Free'); }
-  function modelLabel(m) { return ({"gpt-6.3-astra":"Gpt 6.3 Astra","gpt-6.2-astra":"Gpt 6.2 Astra","gpt-6.2-sol":"Gpt 6.2 Sol","gpt-6.1-terra":"Gpt 6.1 Terra","gpt-6.1-sol":"Gpt 6.1 Sol","gpt-6-astra":"Gpt 6 Astra","gpt-6-sol":"Gpt 6 Sol","gpt-6-luna":"Gpt 6 Luna","gpt-6":"Gpt 6"})[m] || MODEL_LABEL[m] || m || DEFAULTS.model; }
+  function modelLabel(m) { return Object.hasOwn(MODEL_LABEL, m) ? MODEL_LABEL[m] : m || DEFAULTS.model; }
   function initials(name) {
     const clean = String(name || '').replace(/[^A-Za-z0-9]+/g, '');
     return (clean.slice(0, 2) || 'ZY').toUpperCase();
@@ -267,11 +267,11 @@ button[aria-label="Dictate"]:hover svg {color:var(--accent,currentColor)}
         const j = await r.json();
         cfg = { ...DEFAULTS, ...j };
         if (Array.isArray(j.models) && j.models.length) {
-          MODELS = j.models.slice();
+          const enabled = new Set(String(j.enabledModels || '').split(',').filter(Boolean));
+          MODELS = j.models.filter(m => !enabled.size || enabled.has(m));
           if (inModel) {
             inModel.replaceChildren(...MODELS.map(m => el('option', { value: m, text: modelLabel(m) })));
-            const enabled = String(j.enabledModels || '').split(',');
-            inModel.value = MODELS.includes(j.model) && enabled.includes(j.model) ? j.model : MODELS[0];
+            inPresence.replaceChildren(new Option('Auto (current model)', 'auto'), ...MODELS.map(m => new Option(modelLabel(m), m)));
           }
         }
       }
@@ -284,11 +284,12 @@ button[aria-label="Dictate"]:hover svg {color:var(--accent,currentColor)}
   }
   async function saveConfig(restart, silent) {
     const s = readForm();
-    cfg = s;
     try {
       if (!silent) setStatus('Saving…');
       const r = await fetch(API + '/config', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(s) });
+      if (r.status === 409) throw new Error('Model unavailable or disabled. Reopen Settings.');
       if (!r.ok) throw new Error('HTTP ' + r.status);
+      cfg = { ...cfg, ...s };
       profile.email = s.account; profile.planType = s.plan;
       renderAccountChip();
       if (s.discordRpc === 'on' && !s.discordClientId) {
@@ -304,7 +305,7 @@ button[aria-label="Dictate"]:hover svg {color:var(--accent,currentColor)}
         setStatus('Saved automatically.', 'ok');
       }
     } catch (e) {
-      if (!silent) setStatus('Save failed: ' + (e && e.message ? e.message : e), 'err');
+      setStatus((silent ? 'Autosave failed: ' : 'Save failed: ') + (e && e.message ? e.message : e), 'err');
     }
   }
 
@@ -877,7 +878,7 @@ function buildSkyButton() {
     ]);
   }
 
-  let inAccount, inPlan, inBase, inKey, inModel, inUA, inRpc, inClient, inDetails, inState, inSafe;
+  let inAccount, inPlan, inBase, inKey, inModel, inUA, inRpc, inPresence, inClient, inDetails, inState, inSafe;
   function applySafety() {
     const on = (cfg.disableSafety || 'on') !== 'off';
     let st = document.getElementById('zy-safety-style');
@@ -949,7 +950,8 @@ function buildSkyButton() {
     inPlan.value = cfg.plan || DEFAULTS.plan;
     retryBox.checked=cfg.retry503!=='off';inBase.value = cfg.baseUrl || DEFAULTS.baseUrl;
     inKey.value = cfg.apiKey || '';
-    inModel.value = MODELS.includes(cfg.model) ? cfg.model : DEFAULTS.model;
+    inModel.value = MODELS.includes(cfg.model) ? cfg.model : MODELS[0];
+    inPresence.value = MODELS.includes(cfg.discordModel) ? cfg.discordModel : 'auto';
     inUA.value = cfg.userAgent || DEFAULTS.userAgent;
     inRpc.value = cfg.discordRpc === 'on' ? 'on' : 'off';
     inClient.value = cfg.discordClientId || '';
@@ -963,7 +965,9 @@ function buildSkyButton() {
       plan: inPlan.value || DEFAULTS.plan,
       retry503:retryBox.checked?'on':'off',baseUrl: (inBase.value || '').trim() || DEFAULTS.baseUrl,
       apiKey: (inKey.value || '').trim(),
-      model: MODELS.includes(inModel.value) ? inModel.value : DEFAULTS.model,
+      model: inModel.value,
+      discordModel: inPresence.value,
+      provider: cfg.provider && { id: cfg.provider.id },
       userAgent: (inUA.value || '').trim() || DEFAULTS.userAgent,
       discordRpc: inRpc.value === 'on' ? 'on' : 'off',
       discordClientId: (inClient.value || '').trim(),
@@ -1090,6 +1094,7 @@ function organizeSettings(wrap, header) {
     for (const m of MODELS) inModel.appendChild(el('option', { value: m, text: modelLabel(m) }));
     inUA = el('input', { class: 'zy-input', type: 'text', placeholder: DEFAULTS.userAgent, spellcheck: 'false' });
 
+    inPresence = el('select', { class: 'zy-input zy-select' }, [new Option('Auto (current model)', 'auto'), ...MODELS.map(m => new Option(modelLabel(m), m))]);
     inRpc = el('select', { class: 'zy-input zy-select' }, [
       el('option', { value: 'off', text: 'Off' }),
       el('option', { value: 'on', text: 'On' }),
@@ -1101,7 +1106,7 @@ function organizeSettings(wrap, header) {
       el('option', { value: 'on', text: 'On (hide safety banners)' }),
       el('option', { value: 'off', text: 'Off' }),
     ]);
-    for (const c of [inAccount, inPlan, inBase, inKey, inModel, inUA, inRpc, inClient, inDetails, inState, inSafe]) {
+    for (const c of [inAccount, inPlan, inBase, inKey, inModel, inUA, inRpc, inPresence, inClient, inDetails, inState, inSafe]) {
       c.addEventListener('change', () => saveConfig(false, true));
     }
 
@@ -1137,6 +1142,7 @@ function organizeSettings(wrap, header) {
       section('Discord Rich Presence', 'Choose what appears on your Discord profile.',
         el('div', { class: 'flex flex-col gap-3' }, [
           el('div', { class: 'zy-row' }, [field('Status', inRpc), field('Client ID', inClient)]),
+          field('Presence model', inPresence),
           el('div', { class: 'zy-row' }, [field('Details', inDetails), field('State', inState)]),
         ])),
       el('div', { class: 'flex flex-col gap-2 pt-1' }, [
@@ -1218,8 +1224,6 @@ function organizeSettings(wrap, header) {
   if (window.__zyRpcCmd) return;
   window.__zyRpcCmd = true;
 
-  const PRETTY = {"gpt-6.3-astra":"Gpt 6.3 Astra","gpt-6.2-astra":"Gpt 6.2 Astra","gpt-6.2-sol":"Gpt 6.2 Sol","gpt-6.1-terra":"Gpt 6.1 Terra","gpt-6.1-sol":"Gpt 6.1 Sol","gpt-6-astra":"Gpt 6 Astra","gpt-6-sol":"Gpt 6 Sol","gpt-6-luna":"Gpt 6 Luna","gpt-6":"Gpt 6"};
-  const CHAT_MODELS = ["gpt-6.3-astra","gpt-6.2-astra","gpt-6.2-sol","gpt-6.1-terra","gpt-6.1-sol","gpt-6-astra","gpt-6-sol","gpt-6-luna","gpt-6"];
   const IMAGE_MODELS = ['gpt-image-2.6-sunburst', 'gpt-image-2.6-flare', 'gpt-image-2.5-sunburst', 'gpt-image-2.5-flare', 'gpt-image-2', 'gpt-image-1.5', 'gpt-image-1'];
 
   function showImagePanel(dataUrl, path, error) {
@@ -1285,15 +1289,12 @@ function organizeSettings(wrap, header) {
     return r.json();
   }
   async function save(patch) {
-    const cfg = await getCfg();
-    Object.assign(cfg, patch);
-    const r = await fetch(API + '/config', {
+    const r = await fetch(API + '/config?write=0', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify(cfg)
+      body: JSON.stringify(patch)
     });
     if (!r.ok) throw new Error('http ' + r.status);
-    return cfg;
   }
 
   function editorText(el) {
@@ -1327,7 +1328,7 @@ function organizeSettings(wrap, header) {
     }
   }
 
-  const HELP = '/rpc on | off | id <app id> | model <id> | details <text> | status';
+  const HELP = '/rpc on | off | id <app id> | model auto|<id> | details <text> | status';
 
   async function run(args) {
     const sub = (args[0] || 'status').toLowerCase();
@@ -1349,10 +1350,13 @@ function organizeSettings(wrap, header) {
       return;
     }
     if (sub === 'model') {
-      const m = (args[1] || '').toLowerCase();
-      if (!PRETTY[m]) { toast('/rpc model <' + Object.keys(PRETTY).join('|') + '>', true); return; }
-      await save({ model: m });
-      toast('Presence model: ' + PRETTY[m]);
+      const cfg = await getCfg();
+      const ids = cfg.enabledModels.split(',');
+      const input = args[1] || '';
+      const m = input.toLowerCase() === 'auto' ? 'auto' : ids.find(id => id === input) || ids.find(id => id.toLowerCase() === input.toLowerCase());
+      if (!m) { toast('/rpc model <auto|' + ids.join('|') + '>', true); return; }
+      await save({ discordModel: m, provider: { id: cfg.provider.id } });
+      toast('Presence model: ' + m);
       return;
     }
     if (sub === 'details') {
@@ -1368,7 +1372,7 @@ function organizeSettings(wrap, header) {
       const state = 'RPC ' + (cfg.discordRpc === 'on' ? 'on' : 'off')
         + ' · ' + (st.ready ? 'connected' : (st.connecting ? 'connecting' : 'idle'))
         + ' · id ' + (cfg.discordClientId ? cfg.discordClientId.slice(0, 6) + '…' : 'none')
-        + ' · ' + (PRETTY[cfg.model] || cfg.model);
+        + ' · ' + (st.model || (cfg.discordModel !== 'auto' && cfg.discordModel) || cfg.model);
       toast(state, !st.ready);
       return;
     }
@@ -1454,7 +1458,7 @@ function organizeSettings(wrap, header) {
       handleBigText(args).catch(() => toast('Zylo server not reachable', true));
       return;
     }
-    run(args).catch(() => toast('Zylo server not reachable', true));
+    run(args).catch(e => toast('RPC command failed: ' + e.message, true));
   }, true);
 })();
 
@@ -1508,7 +1512,7 @@ function organizeSettings(wrap, header) {
       description: 'Discord Rich Presence controls',
       requiresEmptyComposer: false,
       enabled: true,
-      onSelect: () => t('/rpc on | off | id <id> | model <id> | details <text> | status')
+      onSelect: () => t('/rpc on | off | id <app id> | model auto|<id> | details <text> | status')
     },
     {
       id: 'image',
