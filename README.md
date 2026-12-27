@@ -4,6 +4,22 @@
 
 <h1 align="center">Zodex Desktop</h1>
 
+## Workspace · 2.2.0 (FJlevrais fork)
+
+Open **Workspace** above the sidebar account row. This fork adds:
+
+- **Agents** — see loaded subagents, parent chats, times, status and reported tokens. Open a thread or stop its active turn. Only the parent rings on completion.
+- **Usage** — daily totals for the last 31 active days including subagents. Select a date and enter your provider's input, cached input and output USD prices per million tokens. Estimates apply current prices to recorded usage. Missing rates stay unpriced. Usage starts when the workspace is installed, uses local dates and is stored in this app profile. Provider totals can differ.
+- **Context** — the ring by the model picker shows the percentage used. Hover for tokens remaining or click for Usage. A dash means the provider hasn't reported a context window.
+- **Checkpoints** — in an idle local chat, save a named fork. **Resume copy** starts another branch without advancing the saved fork. At a Git repository root with a commit, optionally include files. This records tracked and non-ignored untracked files in local `refs/zodex/checkpoints/` trees. **Restore files** overwrites saved paths separately from chat, leaves later files in place and adds a pre-restore backup. It does not switch branches or change staged contents. Save editor buffers first. Submodule contents are not snapshotted.
+- **Updates** — check stable GitHub releases of `FJlevrais/Zodex` and install the matching application archive without running Setup. The updater verifies GitHub's SHA-256 digest, waits for exit, replaces the archive and restarts. To roll back, close Zodex and replace `resources/app.asar` with `resources/app.asar.previous`.
+
+### One-time upgrade from compatible Windows Zodex installations
+
+With Python 3.10+ in this checkout, run `py installer/upgrade-local.py` to verify the installed Zodex runtime and Skydive files. Close Zodex, then run `py installer/upgrade-local.py --apply`. For a custom location append `--root "D:\Apps\Zodex"`. The script keeps a backup next to the app archive. Open Zodex normally. The earlier upstream downloads below do not include Workspace.
+
+For a release build, see [verification and publishing](docs/VERIFY.md). Earlier upstream notes follow.
+
 ## What's new in 2.1.3
 
 - The startup changelog now disappears after six seconds. Open the full history in Settings > Zylo API > Appearance.

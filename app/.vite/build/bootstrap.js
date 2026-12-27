@@ -20,6 +20,8 @@
       }
     } catch (e) {}
     const sky = require(path.join(process.resourcesPath,'sky','main.cjs'));
+    try { require('./workspace.cjs').register(require('electron')); }
+    catch (error) { console.error('Zodex workspace unavailable', error); }
     var cfgPath = path.join(dir, 'config.toml');
     var profPath = path.join(dir, 'zylo-settings.json');
     // Trust certificates from the Windows certificate store for provider HTTPS requests.

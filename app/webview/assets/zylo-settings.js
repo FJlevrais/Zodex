@@ -703,7 +703,7 @@ function skyLimit(params,history,manager){
 function shouldAnnounceCompletion(threadId, history, manager) {
   // The turn hook runs before Codex discards events for unknown conversations.
   // A newly spawned agent may have metadata only in the thread cache.
-  const thread = manager?.threadsById?.get(threadId);
+  const thread = manager?.threadStore?.threadsById?.get(threadId);
   if (!history && !thread) return false;
   return ![history, thread].some(entry => entry?.source?.subAgent != null || entry?.isSubagentSource);
 }

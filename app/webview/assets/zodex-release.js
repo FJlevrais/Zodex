@@ -1,5 +1,5 @@
 (() => {
-  const version = '2.1.3';
+  const version = '2.2.0';
   const key = 'zodex.release.dismissed';
   function showNotes(manual=false) {
     if (window.top !== window || document.documentElement.matches('.compact-window') || document.querySelector('#zodex-release')) return;
@@ -41,9 +41,11 @@
         #zodex-release aside {background:color-mix(in srgb,currentColor 6%,transparent);padding:12px;border-radius:12px;margin:18px 0;font-size:14px}
         #zodex-release button {display:block;margin-left:auto;padding:8px 20px;border-radius:24px;background:var(--color-token-foreground,CanvasText);color:var(--color-token-bg-primary,Canvas);font-weight:600;cursor:pointer}
       </style>
-      <small>Zodex &middot; <select aria-label="Release version" style="padding:6px;border-radius:8px;background:var(--color-token-bg-primary,Canvas);color:inherit"><option>${version}</option><option>2.1.2</option><option>2.1.1</option><option>2.1.0</option><option>2.0.0</option></select></small>
+      <small>Zodex &middot; <select aria-label="Release version" style="padding:6px;border-radius:8px;background:var(--color-token-bg-primary,Canvas);color:inherit"><option>${version}</option><option>2.1.3</option><option>2.1.2</option><option>2.1.1</option><option>2.1.0</option><option>2.0.0</option></select></small>
       <h2 id="release-title">What's new</h2>
-      <section><p><b>Changelog.</b> A small notice appears once per version and disappears after six seconds. Reopen this history from Zylo API &gt; Appearance.</p>
+      <section><p><b>Workspace.</b> Monitor subagents, track daily tokens and estimated costs, save checkpoints and check for updates in the sidebar.</p>
+      <p><b>Live context.</b> Select the ring next to your model to see remaining tokens and set your prices.</p></section>
+      <section hidden><p><b>Changelog.</b> A small notice appears once per version and disappears after six seconds. Reopen this history from Zylo API &gt; Appearance.</p>
       <p><b>Display.</b> Reduced Settings redraws and removed repeated chat fades to help prevent flickering.</p></section>
       <section hidden><p><b>Startup.</b> Skydive loads when you open it. Chat rendering and request processing do less work.</p>
       <p><b>Connection.</b> Check recent provider responses with the optional status indicator. Temporary 503 errors get additional retries.</p>

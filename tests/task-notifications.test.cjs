@@ -18,7 +18,7 @@ const agent = { source: { subAgent: { thread_spawn: { parent_thread_id: 'main' }
 
 test('spawn and follow-up turns stay quiet until the parent finishes', () => {
   const { alerts, task } = notifications();
-  const manager = { threadsById: new Map([['child', agent]]) };
+  const manager = { threadStore: { threadsById: new Map([['child', agent]]) } };
   const complete = (threadId, history) => task('complete', { threadId, turn: { status: 'completed' } }, history, manager);
   complete('unknown');
   complete('child', {});
