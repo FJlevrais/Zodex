@@ -105,8 +105,8 @@
     });
     const data = await res.json();
     if (!res.ok || !data.ok) throw new Error(data.error || 'Could not connect');
-    toast('Connected ' + data.provider.name + ' | ' + data.models.length + ' models | restarting...');
-    setTimeout(() => { fetch(API + '/restart', { method: 'POST' }).catch(() => {}); }, 1200);
+    await window.zyApplyModels(true);
+    toast('Connected ' + data.provider.name + ' | ' + data.models.length + ' models');
   }
 
   async function handleModel(args) {

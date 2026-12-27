@@ -14,6 +14,11 @@ const ZYLO_API = `http://127.0.0.1:47831`;
 let __zyModelCache = null;
 let __zyEnabledAt = 0;
 let configuredModel;
+window.addEventListener('zylo-catalog', ({detail}) => {
+  configuredModel = detail.model;
+  __zyModelCache = zyloCatalog(detail);
+  __zyEnabledAt = Date.now();
+});
 
 function zyloConfig() {
   try {

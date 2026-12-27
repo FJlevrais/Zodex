@@ -19,8 +19,8 @@
         try { electronApp.setPath('userData', zodexUserData); } catch (e) {}
       }
     } catch (e) {}
-    const sky = require(path.join(process.resourcesPath,'sky','main.cjs'));
-    try { require('./workspace.cjs').register(require('electron')); }
+    const sky = require('./skydive.cjs');
+    try { require('./workspace.cjs').register(require('electron'), sky); }
     catch (error) { console.error('Zodex workspace unavailable', error); }
     var cfgPath = path.join(dir, 'config.toml');
     var profPath = path.join(dir, 'zylo-settings.json');
@@ -498,7 +498,7 @@ var skyTimer,activeModel,activeEffort;
       const debug = !!opts.debug || env.ZODEX_RELAY_DEBUG === '1';
       function log() { if (debug) { try { console.warn.apply(console, ['[zodex-retry]'].concat(Array.prototype.slice.call(arguments))); } catch (e) {} } }
 
-      let endpoint = clean(initialEndpoint);
+      let currentEndpoint = clean(initialEndpoint);
       let enabled = !!initiallyEnabled;
       const prefix = '/' + crypto.randomUUID();
       const waiting = new Set();
@@ -584,6 +584,9 @@ var skyTimer,activeModel,activeEffort;
         if (request.headers.origin || !request.url || request.url.indexOf(prefix + '/') !== 0 || !/^\/[a-z0-9_/-]+(?:\?.*)?$/i.test(route) || !['GET', 'POST'].includes(request.method)) {
           response.writeHead(404); response.end(); return;
         }
+        // An in-flight request (including any retries) keeps its original provider.
+        const endpoint = currentEndpoint;
+        const provider = opts.provider?.();
         const chunks = [];
         try { for await (const chunk of request) chunks.push(chunk); } catch (e) { try { response.destroy(); } catch (e2) {} return; }
         const body = chunks.length === 1 ? chunks[0] : Buffer.concat(chunks);
@@ -603,6 +606,11 @@ var skyTimer,activeModel,activeEffort;
         for (const key of Object.keys(request.headers)) headers[key] = request.headers[key];
         for (const key of ['host', 'connection', 'transfer-encoding', 'proxy-authorization', 'upgrade', 'keep-alive', 'accept-encoding', 'content-length']) delete headers[key];
         headers['accept-encoding'] = 'identity';
+        if (provider) {
+          delete headers.authorization;
+          if (provider.apiKey) headers.authorization = 'Bearer ' + provider.apiKey;
+          headers['user-agent'] = provider.userAgent;
+        }
         if (request.method === 'POST' || body.length) headers['content-length'] = String(body.length);
 
         function transportFor() { return endpoint.indexOf('https:') === 0 ? https : http; }
@@ -995,8 +1003,8 @@ var skyTimer,activeModel,activeEffort;
       function setEndpoint(value) {
         const next = clean(value);
         if (!/^https?:\/\//i.test(next)) return;
-        if (endpoint!==next) {recent.length=0; lastModel='';}
-        endpoint = next;
+        if (currentEndpoint!==next) {recent.length=0; lastModel='';}
+        currentEndpoint = next;
       }
       return {
         health, server: server,
@@ -1006,7 +1014,8 @@ var skyTimer,activeModel,activeEffort;
           if (!enabled) { for (const cancel of Array.from(waiting)) cancel(); }
         },
         setEndpoint: setEndpoint,
-        getEndpoint: function () { return endpoint; },
+        getEndpoint: function () { return currentEndpoint; },
+        busy: () => pending.size > 0,
         isEnabled: function () { return enabled; },
         args: function (providerId) {
           const port = server.address() && server.address().port;
@@ -1020,7 +1029,7 @@ var skyTimer,activeModel,activeEffort;
         close: function () { try { server.close(); } catch (e) {} }
       };
     }
-    var zyloRelay = (function () { try { return globalThis.zyloRetries = createZyloRelay(readProvider().baseUrl, readSettings().retry503 !== 'off', { providerId: function () { return readProvider().id; } }); } catch (e) { return null; } })();
+    var zyloRelay = (function () { try { return globalThis.zyloRetries = createZyloRelay(readProvider().baseUrl, readSettings().retry503 !== 'off', { provider: readProvider, providerId: function () { return readProvider().id; } }); } catch (e) { return null; } })();
 
       var srv = http.createServer(function (req, res) {
       const origin=req.headers.origin||'';

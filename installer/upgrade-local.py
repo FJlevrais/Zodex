@@ -5,7 +5,7 @@ import os
 import struct
 import subprocess
 from pathlib import Path
-from package import MODULES, ROOT, SKY, digest, rebuild
+from package import EMBEDDED, MODULES, ROOT, SKY, digest, rebuild
 
 
 def entries(data):
@@ -34,12 +34,14 @@ def main():
     if json.loads(previous('package.json'))['version'] != '26.616.81150' or b'Zodex' not in previous('.vite/build/bootstrap.js'):
         raise SystemExit('Not a compatible Zodex installation.')
     for name in SKY:
+        if ROOT / 'sky' / name in EMBEDDED.values():
+            continue
         if (resources / 'sky' / name).read_bytes() != (ROOT / 'sky' / name).read_bytes():
             raise SystemExit('Incompatible Skydive files. Use the full distribution.')
     updated = rebuild(original)
     read = entries(updated)
     for name in MODULES:
-        if read(name) != (ROOT / 'app' / name).read_bytes():
+        if read(name) != EMBEDDED.get(name, ROOT / 'app' / name).read_bytes():
             raise SystemExit('Verification failed for ' + name)
     if original == updated:
         print('Already updated.')

@@ -1,8 +1,7 @@
-import { agents, context, estimate, localDay, record } from './metrics.mjs';
+import { agents, context, localDay, record } from './metrics.mjs';
 
 const desktop = window.zodexDesktop;
 const number = n => n.toLocaleString();
-const usd = n => n == null ? 'Unpriced' : n.toLocaleString('en-US', { style:'currency', currency:'USD', maximumFractionDigits:5 });
 const read = (key, fallback) => JSON.parse(localStorage.getItem('workspace.' + key) || 'null') ?? fallback;
 const write = (key, value) => localStorage.setItem('workspace.' + key, JSON.stringify(value));
 const ledger = () => read('usage', { threads:{}, days:{} });
@@ -10,13 +9,23 @@ const activeId = () => decodeURIComponent(location.pathname.match(/^\/local\/([^
 const chat = () => manager?.getConversation(activeId());
 let manager, unsubscribe, tab = 'Agents', busy = false, usageError = '';
 const baselines = new Map();
+let lastWorking;
+function reportActivity() {
+  const working = manager?.getCachedConversations().some(c => c.turns?.at(-1)?.status === 'inProgress' || c.threadRuntimeStatus?.type === 'active') || false;
+  if (working !== lastWorking) {
+    desktop?.working?.(working);
+    lastWorking = working;
+  }
+}
 
 function connect(next) {
   unsubscribe?.();
   manager = next;
   baselines.clear();
   for (const c of manager.getCachedConversations()) if (c.latestTokenUsageInfo) baselines.set(c.id, c.latestTokenUsageInfo);
-  unsubscribe = manager.addNotificationCallback(['turn/started', 'thread/tokenUsage/updated'], ({ method, params }) => {
+  unsubscribe = manager.addNotificationCallback(['turn/started', 'turn/completed', 'thread/tokenUsage/updated'], ({ method, params }) => {
+    if (method !== 'thread/tokenUsage/updated') reportActivity();
+    if (method === 'turn/completed') return;
     const { threadId, tokenUsage } = params;
     const c = manager.getConversation(threadId);
     if (method === 'turn/started') {
@@ -30,7 +39,7 @@ function connect(next) {
       const data = ledger();
       record(data, threadId, tokenUsage, key, day, baseline);
       write('usage', data);
-      if (panel.open && tab === 'Usage' && !body.querySelector('input:focus, form[data-dirty]')) showUsage();
+      if (panel.open && tab === 'Usage' && !body.querySelector('select:focus')) showUsage();
     };
     (navigator.locks ? navigator.locks.request('zodex-usage', save) : Promise.resolve().then(save))
       .catch(err => { usageError = 'Could not save usage: ' + err.message; });
@@ -102,41 +111,23 @@ function showAgents() {
 
 let selectedDay = localDay();
 function showUsage() {
-  const { days } = ledger(), prices = read('prices', {});
+  const { days } = ledger();
   const dates = node('select'); dates.setAttribute('aria-label','Usage date');
   for (const d of [...new Set([localDay(), ...Object.keys(days)])].sort().reverse()) dates.add(new Option(d === localDay() ? 'Today · ' + d : d, d));
   dates.value = selectedDay;
   dates.onchange = () => { selectedDay = dates.value; showUsage(); };
   const rows = days[selectedDay] || [];
-  const costs = rows.map(r => estimate(r, prices[r.model]));
   const tokens = rows.reduce((sum, r) => sum + r.input + r.output, 0);
-  const priced = costs.reduce((a,b) => a + (b || 0), 0);
+  const cached = rows.reduce((sum, r) => sum + r.cached, 0);
   const metrics = node('div', null, 'metrics');
   const ctx = context(chat()?.latestTokenUsageInfo);
-  for (const [label, value] of [['Daily tokens', number(tokens)], ['Estimated cost', costs.includes(null) ? (costs.some(v => v != null) ? usd(priced) + ' partial' : 'Set rates') : usd(priced)], ['Context left', ctx ? number(ctx.remaining) : '—']]) {
+  for (const [label, value] of [['Daily tokens', number(tokens)], ['Cached input', number(cached)], ['Context left', ctx ? number(ctx.remaining) : '—']]) {
     const box = node('div'); box.append(node('small', label), node('strong', value)); metrics.append(box);
   }
   body.replaceChildren(dates, metrics);
   if (ctx) body.append(node('p', `${number(ctx.used)} of ${number(ctx.capacity)} context tokens used in this chat (${ctx.percent}%).`));
-  body.append(node('p', usageError || 'Local usage since tracking started, including subagents. Rates are USD per million tokens. Estimates use your current rates, not provider invoices.'));
-  for (const [i, row] of rows.entries()) {
-    const card = block(row.model, `${number(row.input)} input · ${number(row.cached)} cached · ${number(row.output)} output`, node('strong', usd(costs[i])));
-    const form = node('form');
-    form.oninput = () => { form.dataset.dirty = 'true'; };
-    for (const key of ['input', 'cached', 'output']) {
-      const label = node('label', key), input = node('input');
-      input.name = key; input.type = 'number'; input.required = true; input.min = '0'; input.step = 'any';
-      input.placeholder = 'USD'; input.value = prices[row.model]?.[key] ?? '';
-      label.append(input); form.append(label);
-    }
-    form.append(node('button', 'Save rates'));
-    form.onsubmit = e => {
-      e.preventDefault();
-      const rates = Object.fromEntries([...new FormData(form)].map(([k,v]) => [k, Number(v)]));
-      write('prices', { ...read('prices', {}), [row.model]: rates }); showUsage();
-    };
-    body.append(card, form);
-  }
+  body.append(node('p', usageError || 'Local usage since tracking started, including subagents. Cached tokens are included in input.'));
+  for (const row of rows) body.append(block(row.model, `${number(row.input)} input · ${number(row.cached)} cached · ${number(row.output)} output`));
 }
 
 const points = () => read('checkpoints', []);
@@ -168,16 +159,25 @@ function showPoints() {
       if (!id) throw Error('Could not resume this checkpoint.');
       visit(id);
     }));
-    if (p.git) item.append(button('Restore files', async () => {
-      if (manager?.getCachedConversations().some(t => t.cwd === p.cwd && t.turns?.at(-1)?.status === 'inProgress')) throw Error('Finish active tasks in this project first.');
-      const git = await desktop.restore(p.cwd, p.git);
-      if (git) {
-        remember({ name:'Before restoring ' + p.name, cwd:p.cwd, git, date:Date.now() });
-        showPoints(); message.textContent = 'Files restored. A backup was added to Checkpoints.';
-      }
-    }));
+    if (p.git) item.append(button('Preview restore', () => previewRestore(p)));
     body.append(item);
   }
+}
+async function previewRestore(p) {
+  const { changes, patch, revision } = await desktop.preview(p.cwd, p.git);
+  const back = button('Back', showPoints);
+  body.replaceChildren(block(p.name, p.cwd, back));
+  if (!changes.length) { body.append(node('p', 'All checkpoint files already match.')); return; }
+  body.append(node('p', `${changes.length} affected files. Minus lines are current content; plus lines are the checkpoint. Later files are kept.`));
+  const list = node('div', null, 'file-list');
+  for (const change of changes) list.append(node('div', change.action + ' · ' + change.file));
+  body.append(list, node('pre', patch), button('Restore reviewed files', async () => {
+    if (manager?.getCachedConversations().some(t => t.cwd === p.cwd && t.turns?.at(-1)?.status === 'inProgress')) throw Error('Finish active tasks in this project first.');
+    const git = await desktop.restore(p.cwd, p.git, revision);
+    if (!git) return;
+    remember({ name:'Before restoring ' + p.name, cwd:p.cwd, git, date:Date.now() });
+    showPoints(); message.textContent = 'Files restored. A backup was added to Checkpoints.';
+  }, 'primary'));
 }
 function showUpdates() {
   const check = button('Check for updates', async () => {
@@ -191,7 +191,7 @@ function showUpdates() {
       message.textContent = await desktop.update(info.version) ? 'Restarting…' : 'Canceled.';
     }, 'primary')));
   });
-  body.replaceChildren(block('Zodex 2.2.0', 'Stable releases · FJlevrais/Zodex', check), node('p', 'Downloads only the app package. Verifies its SHA-256 before restarting and keeps the previous package as app.asar.previous.'));
+  body.replaceChildren(block('Zodex 2.2.1', 'Stable releases · FJlevrais/Zodex', check), node('p', 'Downloads only the app package. Verifies its SHA-256 before restarting and keeps the previous package as app.asar.previous.'));
 }
 
 const launcher = button('Workspace', () => openTab('Agents'));
@@ -200,6 +200,7 @@ const meter = button('', () => openTab('Usage'));
 meter.id = 'zx-meter';
 function tick() {
   if (window.zyloLocalManager && manager !== window.zyloLocalManager) connect(window.zyloLocalManager);
+  reportActivity();
   const row = document.getElementById('zylo-account-row');
   if (row && row.previousElementSibling !== launcher) row.before(launcher);
   const trigger = Array.from(document.querySelectorAll('button[data-codex-intelligence-trigger]')).find(b => b.getClientRects().length);

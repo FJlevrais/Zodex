@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { execFileSync } = require('node:child_process');
 const { createHash } = require('node:crypto');
-const { snapshot, repository, releaseInfo, download } = require('../app/.vite/build/workspace.cjs');
+const { snapshot, repository, releaseInfo, download, closeHandler } = require('../app/.vite/build/workspace.cjs');
 const metrics = import('../app/webview/assets/metrics.mjs');
 
 function temp(t) {
@@ -13,8 +13,8 @@ function temp(t) {
   return dir;
 }
 
-test('token accounting handles prior history, duplicates, midnight, cache discounts and compaction', async () => {
-  const { record, context, estimate } = await metrics;
+test('token accounting handles prior history, duplicates, midnight, cache counts and compaction', async () => {
+  const { record, context } = await metrics;
   const data = { threads:{}, days:{} };
   const usage = (inputTokens, cachedInputTokens, outputTokens) => ({ inputTokens, cachedInputTokens, outputTokens });
   const info = { total:usage(15000, 5000, 4000), last:usage(3000, 2000, 400) };
@@ -22,8 +22,6 @@ test('token accounting handles prior history, duplicates, midnight, cache discou
   record(data, 'thread', info, 'model', '2026-01-01');
   const row = data.days['2026-01-01'][0];
   assert.deepEqual(row, { model:'model', input:3000, cached:2000, output:400 });
-  assert.equal(estimate(row), null);
-  assert.equal(estimate(row, { input:2, cached:1, output:10 }), 0.008);
   record(data, 'thread', { total:usage(15050,5010,4010) }, 'model', '2026-01-02');
   record(data, 'thread', { total:usage(10,0,2), last:usage(10,0,2) }, 'model', '2026-01-02');
   assert.deepEqual(data.days['2026-01-02'][0], { model:'model', input:60, cached:10, output:12 });
@@ -54,12 +52,41 @@ test('file restore includes untracked paths, preserves staging and later files, 
   write('file','staged'); git('add','file'); write('file','checkpoint'); write('new','included'); write('ignored','private');
   const id = await snapshot(await repository(root));
   write('file','later'); write('new','changed'); write('extra','keep'); write('ignored','changed');
-  const backup = await snapshot(root, id);
+  const preview = await snapshot(root, id);
+  assert.deepEqual(preview.changes.map(c => c.file), ['file', 'new']);
+  assert.match(preview.patch, /-later/);
+  assert.match(preview.patch, /\+checkpoint/);
+  assert.equal(read('file'), 'later');
+  write('file', 'after preview');
+  await assert.rejects(snapshot(root, id, preview.revision), /changed after preview/);
+  assert.equal(read('file'), 'after preview');
+  fs.unlinkSync(path.join(root, 'new'));
+  const fresh = await snapshot(root, id);
+  assert.equal(fresh.changes.find(x => x.file === 'new').action, 'Recreate');
+  const backup = await snapshot(root, id, fresh.revision);
   assert.equal(read('file'),'checkpoint'); assert.equal(read('new'),'included');
   assert.equal(read('extra'),'keep'); assert.equal(read('ignored'),'changed');
   assert.equal(git('show',':file'),'staged');
-  await snapshot(root,backup);
-  assert.equal(read('file'),'later'); assert.equal(read('new'),'changed');
+  await snapshot(root, backup, (await snapshot(root, backup)).revision);
+  assert.equal(read('file'),'after preview'); assert.equal(read('new'),'included');
+});
+
+test('close quits when idle, allows cancel for active AI and quits only after explicit confirmation', async () => {
+  let prompts = 0, quits = 0, choice = 0, active = false;
+  const close = closeHandler({ app:{ quit(){ quits++; } }, dialog:{ showMessageBoxSync(win, opts) {
+    assert.match(opts.detail, /stop the AI from coding/);
+    assert.equal(opts.cancelId, 0);
+    prompts++;
+    return choice;
+  } } }, () => active);
+  const flush = () => new Promise(resolve => setImmediate(resolve));
+  close({}, false); await flush();
+  assert.deepEqual([prompts, quits], [0, 1]);
+  close({}, true); await flush();
+  assert.deepEqual([prompts, quits], [1, 1]);
+  active = true; choice = 1;
+  close({}, false); await flush();
+  assert.deepEqual([prompts, quits], [2, 2]);
 });
 
 test('update manager requires a newer matching package and checks the downloaded bytes', async t => {

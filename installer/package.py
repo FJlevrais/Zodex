@@ -7,12 +7,13 @@ import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
 BASE = 'Zodex-Desktop-v2.0.0-win64/'
-OUTPUT = 'Zodex-Desktop-v2.2.0-win64'
+OUTPUT = 'Zodex-Desktop-v2.2.1-win64'
 EXPECTED = '79fba0c20121773b9b876f38bdd621ef1210d701849087bd36fed5950fd35f8f'
 SKY = '''actions.py audio.js bindings.cjs brain.cjs center.svg chat.cjs cursor.svg flower.svg
 index.html main.cjs OpenSky-LICENSE plan.cjs pointer.html preload.cjs speech.cjs speech.py
 uia.py vision.cjs voice.js'''.split()
-MODULES = ['webview/index.html'] + ['.vite/build/' + name for name in
+EMBEDDED = {'.vite/build/skydive.cjs': ROOT/'sky/main.cjs', '.vite/build/brain.cjs': ROOT/'sky/brain.cjs'}
+MODULES = list(EMBEDDED) + ['webview/index.html'] + ['.vite/build/' + name for name in
     'bootstrap.js main-CMg-5md_.js src-DBVh5FZA.js preload.js workspace.cjs'.split()] + ['webview/assets/' + name for name in
     '''commands.js composer-CQBq_Awk.js dropdown-Cq1gji_m.js flower.svg local-remote-selection-DRnEOc8g.js
     model-and-reasoning-dropdown-Dck20oeZ.js model-list-filter-BOpqDcyc.js picker.css picker.js
@@ -33,7 +34,9 @@ def rebuild(raw):
     assets.pop('zodex-settings.js', None)
     changes = {}
     for name in MODULES:
-        changes[name] = (ROOT / 'app' / name).read_bytes()
+        changes[name] = EMBEDDED.get(name, ROOT / 'app' / name).read_bytes()
+        if name in EMBEDDED:
+            header['files']['.vite']['files']['build']['files'].setdefault(name.split('/')[-1], {})
         if name.startswith('webview/assets/'):
             assets.setdefault(name.split('/')[-1], {})
     payload = bytearray()
@@ -79,7 +82,7 @@ def build(path):
                     data = rebuild(data)
                     Path('Zodex-26.616.81150-app.asar').write_bytes(data)
                 elif name == 'README.txt':
-                    data = data.replace(b'2.0.0',b'2.2.0')
+                    data = data.replace(b'2.0.0',b'2.2.1')
                 out.writestr(OUTPUT+'/'+name, data)
             for name in SKY:
                 out.writestr(OUTPUT+'/resources/sky/'+name, (ROOT/'sky'/name).read_bytes())

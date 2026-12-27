@@ -66,14 +66,35 @@ test('stale disabled model selection fails visibly and leaves settings untouched
   const e = fixture(t);
   await e.save({ enabledModels: 'gpt-6-sol', model: 'gpt-6-sol' });
   const before = fs.readFileSync(e.profPath, 'utf8');
-  e.readForm = () => ({ model: 'gpt-6-astra' });
   e.setStatus = (msg, cls) => { e.message = msg; e.cls = cls; };
   vm.runInContext(section(ui, 'async function saveConfig(', '// ---------- main sidebar'), e);
-  await e.saveConfig(false, true);
+  await e.saveConfig({model:'gpt-6-astra'}, true);
   assert.equal(e.cls, 'err');
   assert.match(e.message, /Autosave failed: .*disabled/);
   assert.equal(fs.readFileSync(e.profPath, 'utf8'), before);
   e.fetch = async () => { throw Error('offline'); };
-  await e.saveConfig(false, true);
+  await e.saveConfig({}, true);
   assert.match(e.message, /Autosave failed: offline/);
+});
+
+test('rapid settings edits are persisted in order and apply model changes without relaunching', async () => {
+  const saved = [], applied = [];
+  let release, model = 'first';
+  const waiting = new Promise(resolve => { release = resolve; });
+  const e = vm.createContext({ cfg:{}, profile:{}, API:'http://localhost', readForm:()=>({model}),
+    renderAccountChip(){}, applySafety(){}, setStatus(){}, window:{zyApplyModels:()=>applied.push(e.cfg.model)},
+    fetch:async (url, options) => {
+      assert.equal(url, 'http://localhost/config');
+      const value = JSON.parse(options.body).model;
+      if (value === 'first') await waiting;
+      saved.push(value);
+      return {ok:true};
+    } });
+  vm.runInContext(section(ui, 'let saves = Promise.resolve()', '// ---------- main sidebar'), e);
+  const a = e.queueSave(true); model = 'second'; const b = e.queueSave(false);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(saved, []);
+  release(); await Promise.all([a,b]);
+  assert.deepEqual(saved, ['first','second']);
+  assert.deepEqual(applied, saved);
 });

@@ -42,7 +42,6 @@
 #zx-workspace .metrics, #zx-workspace .controls {margin:15px 0}
 #zx-workspace .metrics>div {flex:1; background:var(--tint); border-radius:14px; padding:10px 14px; min-width:120px}
 #zx-workspace .metrics strong {font-size:19px; font-variant-numeric:tabular-nums; letter-spacing:-.025em}
-#zx-workspace form {align-items:flex-end; margin-bottom:20px}
-#zx-workspace form label {flex:1; min-width:85px; font-size:12px; text-transform:capitalize}
-#zx-workspace form input {display:block; margin-top:5px; width:100%; min-width:0; height:34px}
+#zx-workspace :is(pre,.file-list) {max-height:32vh; overflow:auto; user-select:text; padding:12px; border-radius:10px; background:var(--tint); margin:12px 0; font:12px/1.55 Consolas,monospace; white-space:pre}
+#zx-workspace .file-list {max-height:16vh; white-space:pre-wrap; overflow-wrap:anywhere}
 #zx-workspace input[type=checkbox] {appearance:auto;vertical-align:middle}

@@ -5,7 +5,7 @@ const { randomUUID, createHash } = require('node:crypto');
 const { spawn, execFile } = require('node:child_process');
 const exec = require('node:util').promisify(execFile);
 const { pipeline } = require('node:stream/promises');
-const VERSION = '2.2.0';
+const VERSION = '2.2.1';
 const RELEASES = 'https://api.github.com/repos/FJlevrais/Zodex/releases/latest';
 const ASSET = 'Zodex-26.616.81150-app.asar';
 
@@ -24,7 +24,7 @@ async function repository(cwd) {
 }
 
 // Snapshot using a disposable index. Never stage changes in the user's index.
-async function snapshot(root, restoreId) {
+async function snapshot(root, restoreId, reviewed) {
   if (restoreId !== undefined && !/^[a-f0-9-]{36}$/.test(restoreId)) throw Error('Invalid checkpoint.');
   const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'zodex-'));
   const run = (...args) => git(root, args, path.join(tmp, 'index'));
@@ -35,11 +35,42 @@ async function snapshot(root, restoreId) {
     await run('read-tree', 'HEAD');
     await run('add', '-A', '--', '.');
     const tree = await run('write-tree');
+    let paths;
+    if (target) {
+      const diff = ['diff', '--no-ext-diff', '--no-textconv', '--no-renames', '--diff-filter=AMT', tree, target];
+      const fields = (await run(...diff, '--name-status', '-z')).split('\0');
+      paths = [];
+      const changes = [];
+      for (let i = 0; i + 1 < fields.length; i += 2) {
+        const [status, file] = [fields[i], fields[i + 1]];
+        if (status === 'A') {
+          // An ignored file or a directory may occupy a supposedly missing path.
+          try {
+            await fs.lstat(path.join(root, file));
+            throw Error(`Cannot safely overwrite ${file}. Move it before restoring.`);
+          } catch (err) { if (err.code !== 'ENOENT') throw err; }
+        }
+        paths.push(file);
+        changes.push({ file, action: status === 'A' ? 'Recreate' : 'Overwrite' });
+      }
+      const revision = tree + ':' + target;
+      if (reviewed === undefined) {
+        let patch;
+        try { patch = await run(...diff, '--patch', '--unified=3'); }
+        catch (err) {
+          if (err.code !== 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') throw err;
+          patch = 'Diff exceeds 1 MB. Review the complete file list above.';
+        }
+        return { changes, patch, revision };
+      }
+      if (reviewed !== revision) throw Error('Files changed after preview. Preview again before restoring.');
+      if (!paths.length) return null;
+    }
     await run('update-ref', ref(id), tree);
     if (target) {
-      // Only overwrite paths present at the checkpoint. Leave later files alone.
-      await run('read-tree', target);
-      await run('restore', '--worktree', '--source=' + target, '--', '.');
+      const list = path.join(tmp, 'paths');
+      await fs.writeFile(list, paths.join('\0') + '\0');
+      await run('--literal-pathspecs', 'restore', '--worktree', '--source=' + target, '--pathspec-from-file=' + list, '--pathspec-file-nul');
     }
     return id;
   } finally { await fs.rm(tmp, { recursive: true, force: true }); }
@@ -98,7 +129,32 @@ try {
 }
 Start-Process -FilePath $env:ZY_EXE`;
 
-function register({ ipcMain, dialog, app, BrowserWindow }) {
+function closeHandler({ app, dialog }, active) {
+  let closing = false;
+  return (win, nativeBusy) => {
+    if (closing) return;
+    closing = true;
+    try {
+      if ((nativeBusy || active()) && dialog.showMessageBoxSync(win, {
+        type: 'warning', title: 'Close Zodex?', message: 'An AI task is still running. Close Zodex?',
+        detail: 'Closing Zodex will stop the AI from coding and interrupt running subagents.',
+        buttons: ['Keep working', 'Stop AI and quit'], defaultId: 0, cancelId: 0, noLink: true
+      }) !== 1) return;
+      // Leave this close event before Electron begins its normal app-wide shutdown.
+      setImmediate(() => app.quit());
+    } finally { closing = false; }
+  };
+}
+
+function register({ ipcMain, dialog, app, BrowserWindow }, sky) {
+  const working = new WeakSet();
+  ipcMain.on('zodex:working', (event, active) => {
+    if (event.senderFrame !== event.sender.mainFrame || !event.senderFrame?.url.startsWith('app://-/')) return;
+    if (active) working.add(event.sender);
+    else working.delete(event.sender);
+  });
+  globalThis.zodexCloseWindow = closeHandler({ app, dialog }, () =>
+    BrowserWindow.getAllWindows().some(win => working.has(win.webContents)) || globalThis.zyloRetries?.busy() || sky?.isBusy());
   let busy = false;
   const handle = (action, fn) => ipcMain.handle('zodex:' + action, async (event, ...args) => {
     const frame = event.senderFrame;
@@ -111,13 +167,18 @@ function register({ ipcMain, dialog, app, BrowserWindow }) {
   const confirm = async (win, message, detail, action) => (await dialog.showMessageBox(win, {
     type: 'question', message, detail, buttons: ['Cancel', action], defaultId: 0, cancelId: 0
   })).response === 1;
-  for (const action of ['snapshot', 'restore']) handle(action, async (win, cwd, id) => {
+  handle('preview', async (win, cwd, id) => {
+    if (!id) throw Error('Select a checkpoint.');
+    return snapshot(await repository(cwd), id);
+  });
+  for (const action of ['snapshot', 'restore']) handle(action, async (win, cwd, id, revision) => {
     const root = await repository(cwd);
     const restore = action === 'restore';
+    if (restore && (!id || !revision)) throw Error('Preview this checkpoint before restoring.');
     if (!await confirm(win, restore ? 'Restore checkpoint files?' : 'Save a local file checkpoint?', root + '\n\n' +
       (restore ? 'Overwrite checkpoint paths and keep later files. Current files will be backed up first. Your Git index stays unchanged.' :
         'Includes tracked and non-ignored untracked files in a local Git ref. Requires an initial commit.'), restore ? 'Restore' : 'Save')) return null;
-    return snapshot(root, restore ? id : undefined);
+    return snapshot(root, restore ? id : undefined, restore ? revision : undefined);
   });
   handle('check', check);
   handle('update', async (win, version) => {
@@ -138,4 +199,4 @@ function register({ ipcMain, dialog, app, BrowserWindow }) {
     } catch (err) { await fs.rm(file, { force: true }); throw err; }
   });
 }
-module.exports = { register, snapshot, repository, releaseInfo, download };
+module.exports = { register, snapshot, repository, releaseInfo, download, closeHandler };

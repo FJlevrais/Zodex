@@ -79,8 +79,8 @@ function loadProviders() {
   if (!fs.existsSync(CONFIG_FILE)) {
     const settings = path.join(os.homedir(), '.zodex', 'zylo-settings.json');
     if (!fs.existsSync(settings)) return [];
-    const {baseUrl,apiKey,model} = JSON.parse(fs.readFileSync(settings,'utf8'));
-    return baseUrl && apiKey && model ? [{baseUrl,apiKey,models:[model],vision:[model]}] : [];
+    const {baseUrl,apiKey,model,wireApi} = JSON.parse(fs.readFileSync(settings,'utf8'));
+    return baseUrl && apiKey && model ? [{baseUrl,apiKey,wire:wireApi,models:[model],vision:[model]}] : [];
   }
   const data = JSON.parse(fs.readFileSync(CONFIG_FILE, 'utf8'));
   const list = Array.isArray(data.providers) ? data.providers : [];

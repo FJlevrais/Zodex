@@ -282,28 +282,29 @@ button[aria-label="Dictate"]:hover svg {color:var(--accent,currentColor)}
       setStatus('Discord RPC needs an Application ID from discord.com/developers.', 'err');
     }
   }
-  async function saveConfig(restart, silent) {
-    const s = readForm();
+  let saves = Promise.resolve();
+  function queueSave(silent) {
+    const values = readForm();
+    saves = saves.then(() => saveConfig(values, silent));
+    return saves;
+  }
+  async function saveConfig(s, silent) {
     try {
       if (!silent) setStatus('Saving…');
       const r = await fetch(API + '/config', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(s) });
       if (r.status === 409) throw new Error('Model unavailable or disabled. Reopen Settings.');
       if (!r.ok) throw new Error('HTTP ' + r.status);
+      const changedModel = cfg.model !== s.model;
       cfg = { ...cfg, ...s };
       profile.email = s.account; profile.planType = s.plan;
       renderAccountChip();
+      applySafety();
+      if (changedModel) await window.zyApplyModels();
       if (s.discordRpc === 'on' && !s.discordClientId) {
         setStatus('Discord RPC needs an Application ID from discord.com/developers.', 'err');
         return;
       }
-      if (restart) {
-        setStatus('Saved. Restarting Codex…', 'ok');
-        await fetch(API + '/restart', { method: 'POST' }).catch(() => {});
-      } else if (!silent) {
-        setStatus('Saved. Reopen Codex to apply.', 'ok');
-      } else {
-        setStatus('Saved automatically.', 'ok');
-      }
+      setStatus(silent ? 'Saved automatically.' : 'Saved and applied.', 'ok');
     } catch (e) {
       setStatus((silent ? 'Autosave failed: ' : 'Save failed: ') + (e && e.message ? e.message : e), 'err');
     }
@@ -584,9 +585,32 @@ function skyDialog(title,body){
 window.skyVoice?.onOpen?.(skyBeta);
 function skyBeta(){
   if(document.querySelector('dialog[data-sky-beta][open]'))return;
-  const start=()=>window.skyVoice?.control('ask');if(window.skyBetaSeen)return start();
-  const dialog=skyDialog('Skydive Beta','Each voice request shares a fresh snapshot of the display under your cursor with your configured provider. Say ?without screen? for voice only. Continue?');
-  dialog.dataset.skyBeta='';dialog.action('Cancel',()=>dialog.close());dialog.action('Continue',()=>{window.skyBetaSeen=true;dialog.close();start()},true);dialog.showModal();
+  const dialog=skyDialog('Skydive','Type a command or use your microphone. Requests go to your provider and can perform desktop actions.');
+  dialog.dataset.skyBeta='';
+  const input=el('textarea',{class:'zy-input',rows:'3',maxlength:'8000',placeholder:'What should Skydive do?',style:'width:100%;min-height:82px;resize:vertical;user-select:text','aria-label':'Skydive command'});
+  const screen=el('input',{type:'checkbox'});
+  dialog.controls.before(input,el('label',{},[screen,' Include a screenshot of the display under the cursor']));
+  let sending=false;
+  async function send(voice){
+    if(sending)return;
+    const text=input.value.trim();
+    if(!voice&&!text){input.focus();return}
+    sending=true;
+    try{
+      if(!window.skyVoice)throw Error('Skydive is unavailable.');
+      const result=await window.skyVoice.control(voice?'ask':'type',{text:voice?'':text,screen:screen.checked});
+      if(!voice&&!result)throw Error('Unable to open Skydive. Try again.');
+      dialog.close();
+    }catch(error){dialog.message.textContent=error.message;sending=false}
+  }
+  input.onkeydown=e=>{
+    e.stopPropagation();
+    if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing){e.preventDefault();send(false)}
+  };
+  dialog.action('Cancel',()=>dialog.close());
+  dialog.action('Use mic',()=>send(true));
+  dialog.action('Send',()=>send(false),true);
+  dialog.showModal();input.focus();
 }
 const skyLimits=new Map();
 const compactJobs=new Map();
@@ -1047,7 +1071,8 @@ function buildSkyButton() {
       status.textContent=saved?'Saved for Skydive':'Not saved';
     };
     const refreshButton=el('button',{type:'button',class:'zy-btn',text:'Find microphones',onclick:refresh});
-    refresh();
+    // Only request microphone access when the voice tab is actually opened.
+    refreshButton.dataset.skyDevices='pending';
     return section('Voice input','Choose the microphone Skydive listens to.',el('div',{class:'zy-col'},[field('Microphone',device),field('Speech language',language),refreshButton,status]));
   }
 function organizeSettings(wrap, header) {
@@ -1064,6 +1089,10 @@ function organizeSettings(wrap, header) {
   const select = name => {
     const visible = groups.get(name);
     for (const section of sections) section.hidden = !visible.includes(title(section));
+    if(name==='Voice'){
+      const refresh=wrap.querySelector('[data-sky-devices="pending"]');
+      if(refresh){delete refresh.dataset.skyDevices;refresh.click()}
+    }
     for (const button of navigation.children) button.setAttribute('aria-pressed', String(button.textContent === name));
   };
   for (const name of groups.keys()) {
@@ -1091,12 +1120,8 @@ function organizeSettings(wrap, header) {
     for (const p of ['plus', 'pro', 'prolite', 'go', 'free', 'team', 'business', 'enterprise', 'edu']) {
       inPlan.appendChild(el('option', { value: p, text: planLabel(p) }));
     }
-    retryBox=el('input',{type:'checkbox','aria-label':'Retry 429 and connection errors until available',onchange:async()=>{
-        retryBox.disabled=true;
-        try{const retry503=retryBox.checked?'on':'off';const result=await fetch(API+'/config?write=0',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({retry503})});if(!result.ok)throw Error();cfg.retry503=retry503}
-        catch{retryBox.checked=!retryBox.checked;setStatus('Could not save retry setting')}
-        finally{retryBox.disabled=false}
-      }});retryBox.checked=cfg.retry503!=='off';inBase = el('input', { class: 'zy-input', type: 'text', placeholder: 'https://xingchiapi.com/v1', spellcheck: 'false' });
+    retryBox=el('input',{type:'checkbox','aria-label':'Retry 429 and connection errors until available'});
+    retryBox.checked=cfg.retry503!=='off';inBase = el('input', { class: 'zy-input', type: 'text', placeholder: 'https://xingchiapi.com/v1', spellcheck: 'false' });
     inKey = el('input', { class: 'zy-input', type: 'password', placeholder: 'sk-...', spellcheck: 'false', autocomplete: 'off' });
     inModel = el('select', { class: 'zy-input zy-select' });
     for (const m of MODELS) inModel.appendChild(el('option', { value: m, text: modelLabel(m) }));
@@ -1114,8 +1139,8 @@ function organizeSettings(wrap, header) {
       el('option', { value: 'on', text: 'On (hide safety banners)' }),
       el('option', { value: 'off', text: 'Off' }),
     ]);
-    for (const c of [inAccount, inPlan, inBase, inKey, inModel, inUA, inRpc, inPresence, inClient, inDetails, inState, inSafe]) {
-      c.addEventListener('change', () => saveConfig(false, true));
+    for (const c of [inAccount, inPlan, inBase, inKey, inModel, inUA, inRpc, inPresence, inClient, inDetails, inState, inSafe, retryBox]) {
+      c.addEventListener('change', () => queueSave(true));
     }
 
     const showKey = el('button', {
@@ -1126,7 +1151,7 @@ function organizeSettings(wrap, header) {
       }
     });
 
-    const saveBtn = el('button', { class: 'zy-btn zy-primary', type: 'button', text: 'Save', onclick: () => saveConfig(false, false) });
+    const saveBtn = el('button', { class: 'zy-btn zy-primary', type: 'button', text: 'Save', onclick: () => queueSave(false) });
 
     wrap.appendChild(header);
     wrap.appendChild(el('div', { class: 'flex flex-col gap-[var(--padding-panel)]' }, [

@@ -25,12 +25,39 @@
     return el('div', { class: 'zy-field' }, [el('label', { class: 'zy-label', text: label }), control]);
   }
   async function loadConfig(){
-    const data=await (await fetch(API+'/config')).json();
+    const response=await fetch(API+'/config');
+    if(!response.ok)throw Error('Could not refresh the model list.');
+    const data=await response.json();
     localStorage.setItem('zylo-connected-models',data.models.join(','));
     localStorage.setItem('zylo-enabled-models',data.enabledModels);
+    window.dispatchEvent(new CustomEvent('zylo-catalog',{detail:{model:data.model,models:data.models,enabledModels:data.enabledModels}}));
+    return data;
   }
   const trigger = '[data-codex-intelligence-trigger]';
   const composerControl = () => Array.from(document.querySelectorAll(trigger)).find(b=>b.getClientRects().length)?.zyModelControl;
+  let pendingRefresh;
+  window.zyApplyModels = async function(providerChanged=false) {
+    const data = await loadConfig();
+    const manager = window.zyloLocalManager;
+    const control = composerControl();
+    if (control && control.model !== data.model) await control.select(data.model);
+    else if (manager) await manager.sendRequest('config/batchWrite', {
+      edits:[{keyPath:'model', value:data.model, mergeStrategy:'upsert'}],
+      filePath:null, expectedVersion:null, reloadUserConfig:true
+    });
+    if (!manager || !providerChanged) return;
+    // The wire protocol and provider are selected when the local worker starts.
+    // Reconnect only that worker, and never cut off an active turn.
+    clearTimeout(pendingRefresh);
+    const refresh = () => {
+      if (manager.getHasInProgressLocalConversation() || manager.getCachedConversations().some(c => c.threadRuntimeStatus?.type === 'active')) {
+        pendingRefresh = setTimeout(refresh, 1000);
+        return;
+      }
+      manager.dispatchMessageFromView('codex-app-server-restart', {hostId:manager.getHostId()});
+    };
+    refresh();
+  };
   function remember(provider,id) {
     try {
       const recent = JSON.parse(localStorage.getItem('zy-recent') || '[]');
@@ -82,20 +109,13 @@
       if(same&&id===active){dialog.close();return}
       saving=true;
       try{
-        const control=composerControl();
         const enabled=new Set(data.enabledModels.split(','));
-        const live=same&&control&&enabled.has(id);
         enabled.add(id);
         const body=same?{model:id,provider:{id:p.id},enabledModels:[...enabled].join(',')}:{...p,model:id};
         const res=await fetch(API+(same?'/config':'/connect'),{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
         if(!res.ok)throw Error('Could not save the model. Reopen the menu and try again.');
         remember(p.id,id);
-        if(live) await control.select(id);
-        else {
-          message('Switching to '+modelLabel(id)+' — restarting Zodex…');
-          const restart=await fetch(API+'/restart',{method:'POST'});
-          if(!restart.ok)throw Error('Model saved. Restart Zodex to apply it.');
-        }
+        await window.zyApplyModels(!same);
         dialog.close();
       }catch(e){message(e.message);saving=false}
     }
@@ -138,7 +158,7 @@
       remember(data.provider.id,active);
       if(requestedModel && data.models.includes(requestedModel))return choose(data.providers.find(p=>p.id===data.provider.id),requestedModel);
       render();
-    }catch{message('Could not load models. Restart Zodex and try again.')}
+    }catch{message('Could not load models. Close this menu and try again.')}
   };
   // The native model button owns reasoning effort. Ctrl+Shift+M opens the provider picker.
   async function providerForm(add) {
@@ -187,11 +207,11 @@
           status.textContent=ids.length+' models detected. Choose a model and apply.'; return;
         }
         remember(result.provider.id,model.value||result.models[0]);
-        dialog.close(); await loadConfig(); window.__zyToast('Saved. Restarting Zodex…');
-        await fetch(API+'/restart',{method:'POST'});
+        await window.zyApplyModels(true);
+        dialog.close(); window.__zyToast('Provider saved. Active turns can finish first.');
       } catch(err){status.textContent=err.message;} finally {box.inert=false;}
     }
-    const apply=button('Apply & restart',()=>request(true)); apply.classList.add('zy-primary');
+    const apply=button('Apply',()=>request(true)); apply.classList.add('zy-primary');
     box.append(el('strong',{text:'Providers & models',style:'font-size:18px'}),field('Provider',provider),field('Display name',name),field('Base URL',url),field('API key',key),field('API format',wire),button('Detect models',()=>request(false)),field('Default model',model),row(manual,button('Add model',()=>{try{addId()}catch(e){status.textContent=e.message}})),status,row(button('Cancel',()=>dialog.close()),apply));
     dialog.append(box); document.body.append(dialog); dialog.onclose=()=>dialog.remove(); dialog.showModal();
     dialog.onkeydown=e=>e.stopPropagation();
@@ -199,7 +219,7 @@
       const res=await fetch(API+'/config'); const data=await res.json(); list=data.providers;
       provider.append(...list.map(p=>new Option(p.name+' · '+p.baseUrl,p.id)),new Option('+ Add provider',''));
       provider.value=add?'':data.provider.id; change(); (add?name:model).focus();
-    } catch(e){status.textContent='Could not load providers. Restart Zodex and try again.';}
+    } catch(e){status.textContent='Could not load providers. Close this menu and try again.';}
   };
   window.addEventListener('keydown',e=>{if(e.ctrlKey && e.shiftKey && e.code==='KeyM'){e.preventDefault();e.stopImmediatePropagation();window.zyPicker();}},true);
 })();

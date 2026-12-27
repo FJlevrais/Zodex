@@ -32,11 +32,6 @@ export function record(store, id, info, model, day, baseline) {
   }
 }
 
-export function estimate(row, rates) {
-  if (!rates || !['input','cached','output'].every(k => Number.isFinite(rates[k]) && rates[k] >= 0)) return null;
-  return ((row.input - row.cached) * rates.input + row.cached * rates.cached + row.output * rates.output) / 1e6;
-}
-
 export function agents(manager, now = Date.now()) {
   const all = new Map(manager?.threadStore?.threadsById || []);
   for (const chat of manager?.getCachedConversations() || []) {

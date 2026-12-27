@@ -1,5 +1,6 @@
 const {app,BrowserWindow,globalShortcut,ipcMain,screen}=require('electron')
 const path=require('path'), fs=require('fs'), {spawn}=require('child_process')
+const assets=path.join(process.resourcesPath,'sky')
 const home=path.join(require('os').homedir(),'.zodex-sky')
 fs.mkdirSync(home,{recursive:true})
 let vision,brain,plan,speech
@@ -45,8 +46,9 @@ function rememberPosition(){
   placedBounds=savedPosition={x,y}
   try{fs.writeFileSync(positionFile,JSON.stringify(savedPosition))}catch(error){console.warn('Could not save Skydive position',error.message)}
 }
-function toggle(target=null,withScreen=false){
-  if(!overlay||overlay.isDestroyed()||Date.now()-last<350)return
+function toggle(target=null,withScreen=false,typed=''){
+  if(!overlay||overlay.isDestroyed()||(!typed&&Date.now()-last<350))return
+  if(typed&&(phase==='listening'||phase==='busy'))throw Error('Finish or stop the current Skydive request first.')
   last=Date.now()
   if(phase==='listening')return overlay.webContents.send('sky-stop')
   if(phase==='busy')return close()
@@ -63,9 +65,11 @@ function toggle(target=null,withScreen=false){
     Math.max(area.y,Math.min(y,area.y+area.height-bounds.height)))
   placedBounds=overlay.getBounds()
   overlay.showInactive()
+  if(typed){answer(null,typed);return true}
   show('listening',selectedDisplay?'Listening + screen':'Listening')
 }
 exports.toggle=toggle
+exports.isBusy=()=>phase==='busy'
 app.on('will-quit',()=>{try{worker?.kill()}catch{};speech?.stop()})
 app.on('before-quit',()=>{try{fs.rmSync(historyFile,{force:true})}catch{}})
 
@@ -82,7 +86,7 @@ function handleLine(line){
 }
 function startWorker(){
   if(worker&&!worker.killed&&worker.exitCode===null)return worker
-  const proc=spawn(pyExe(),['-u','-I',path.join(__dirname,'actions.py'),'--serve'],{cwd:home,windowsHide:true})
+  const proc=spawn(pyExe(),['-u','-I',path.join(assets,'actions.py'),'--serve'],{cwd:home,windowsHide:true})
   worker=proc
   let pending=''
   proc.stdout.setEncoding('utf8').on('data',chunk=>{
@@ -181,12 +185,6 @@ function visualQuestion(text){
 function noScreen(text){
   return /\b(?:don't|do not|never|stop|without|dont)\b.{0,50}\b(?:screen|monitor|display|screenshot|capture|look|see)\b/i.test(text)
 }
-function needsScreen(text){
-  if(noScreen(text))return false
-  if(visualQuestion(text))return true
-  const t=String(text||'')
-  return /\b(screen|screenshot|screen\s?shot|move\s+(?:the\s+|your\s+|my\s+|skydive(?:'s)?\s+)?(?:mouse|cursor|pointer)|click\s+(?:on|the)|what(?:'s| is) on (?:my |the )?screen|look at (?:my |the )?screen|find .+ on (?:the )?screen|see (?:my |the )?screen)\b|на\s+экране|скриншот|снимок\s+экрана|посмотри\s+на\s+экран|перемести|передвинь|подвинь|наведи|нажми/i.test(t)
-}
 
 function extractMoveTarget(text){
   let t=String(text||'').trim().replace(/\s+/g,' ')
@@ -210,20 +208,20 @@ function extractMoveTarget(text){
   return target
 }
 
-async function answer(bytes){
+async function answer(bytes,typed=''){
   const turn=++generation
   let display=selectedDisplay
   let image
   let keepPointer=false
   show('busy','Working')
-  timer=setTimeout(()=>show('busy','Transcribing'),1050)
-  let failure='Transcription stopped. Try again.'
+  if(!typed)timer=setTimeout(()=>show('busy','Transcribing'),1050)
+  let failure=typed?'Skydive could not answer':'Transcription stopped. Try again.'
   try{
     const started=Date.now()
-    const text=await speech.transcribe(bytes,prefs.language)
+    const text=typed||await speech.transcribe(bytes,prefs.language)
     if(app.commandLine.hasSwitch('use-fake-device-for-media-stream'))report('STT ms '+(Date.now()-started))
     if(turn!==generation)return
-    if(!text||/^\[.*\]$/.test(text))return show('answer','No speech detected')
+    if(!text||(!typed&&/^\[.*\]$/.test(text)))return show('answer','No speech detected')
     if(dictation){
       if(!dictation.isDestroyed())dictation.send('sky-transcript',text)
       return close()
@@ -248,7 +246,6 @@ async function answer(bytes){
         vision.clear()
       }catch{vision.clear()}
     }
-    if(!display&&needsScreen(text))display=screen.getDisplayNearestPoint(screen.getCursorScreenPoint())
     if(display){
       failure='Could not capture screen'
       show('busy','Reading screen')
@@ -329,32 +326,35 @@ async function answer(bytes){
     show('answer',reply||failure)
   }catch{
     vision.clear()
-    if(turn===generation)show('answer',failure)
+    if(turn===generation){overlay.showInactive();show('answer',failure)}
   }finally{if(!keepPointer)vision.clear();if(image)fs.rm(image,{force:true,maxRetries:3},()=>{})}
 }
 
 app.whenReady().then(async()=>{
-  require('electron').session.defaultSession.registerPreloadScript({type:'frame',filePath:path.join(__dirname,'chat.cjs')})
-  const launchers=new WeakMap()
+  require('electron').session.defaultSession.registerPreloadScript({type:'frame',filePath:path.join(assets,'chat.cjs')})
+  const launchers=new WeakSet()
   function openSkydive(){
     const windows=BrowserWindow.getAllWindows().filter(win=>!win.isDestroyed()&&launchers.has(win.webContents)&&win.webContents.getURL().startsWith('app://'))
     const target=windows.find(win=>win.isFocused())||windows.find(win=>win.isVisible())||windows[0]
     if(!target)return
-    if(launchers.get(target.webContents))return ensureOverlay().then(()=>toggle(null,true)).catch(error=>report('Overlay setup failed '+error.name))
-    if(!launchers.get(target.webContents)){
-      if(target.isMinimized())target.restore()
-      target.show()
-      target.focus()
-    }
+    if(phase==='busy'||phase==='listening')return toggle()
+    if(target.isMinimized())target.restore()
+    target.show()
+    target.focus()
     target.webContents.send('sky-open')
   }
-  const shortcuts=require('./bindings.cjs')(globalShortcut,path.join(home,'shortcuts.json'),{voice:openSkydive})
+  const shortcuts=require(path.join(assets,'bindings.cjs'))(globalShortcut,path.join(home,'shortcuts.json'),{voice:openSkydive})
   ipcMain.handle('sky-control',async(event,action,data)=>{
     if(event.senderFrame!==event.sender.mainFrame||!event.senderFrame.url.startsWith('app://'))return
-    if(['dictate','ask','devices'].includes(action))await ensureOverlay()
+    if(['dictate','ask','devices','type'].includes(action))await ensureOverlay()
+    if(action==='type'){
+      const text=typeof data?.text==='string'?data.text.trim():''
+      if(!text||text.length>8000)throw Error('Enter a command of up to 8000 characters.')
+      return toggle(null,data.screen===true,text)
+    }
     if(action==='dictate')return toggle(event.sender)
-    if(action==='open-ready'){launchers.set(event.sender,false);return}
-    if(action==='ask'){launchers.set(event.sender,true);return toggle(null,true)}
+    if(action==='open-ready'){launchers.add(event.sender);return}
+    if(action==='ask')return toggle(null,data?.screen===true)
     if(action==='prefs')return prefs
     if(action==='shortcuts')return shortcuts(data)
     if(action==='devices')return overlay.webContents.executeJavaScript('listMicrophones()',true)
@@ -387,13 +387,13 @@ app.whenReady().then(async()=>{
     return loading
   }
   async function createOverlay(){
-    vision=require('./vision.cjs')
+    vision=require(path.join(assets,'vision.cjs'))
     brain=require('./brain.cjs')
-    plan=require('./plan.cjs')
-    speech=require('./speech.cjs')
+    plan=require(path.join(assets,'plan.cjs'))
+    speech=require(path.join(assets,'speech.cjs'))
     try{app.setAccessibilitySupportEnabled(true)}catch{}
     fs.mkdirSync(path.join(home,'voice'),{recursive:true})
-    overlay=new BrowserWindow({width:440,height:170,transparent:true,frame:false,movable:true,show:false,focusable:false,resizable:false,skipTaskbar:true,alwaysOnTop:true,hasShadow:false,webPreferences:{preload:path.join(__dirname,'preload.cjs'),partition:'persist:skydive',sandbox:true,contextIsolation:true}})
+    overlay=new BrowserWindow({width:440,height:170,transparent:true,frame:false,movable:true,show:false,focusable:false,resizable:false,skipTaskbar:true,alwaysOnTop:true,hasShadow:false,webPreferences:{preload:path.join(assets,'preload.cjs'),partition:'persist:skydive',sandbox:true,contextIsolation:true}})
     overlay.on('moved',rememberPosition)
     overlay.on('hide',rememberPosition)
     overlay.setAlwaysOnTop(true,'floating')
@@ -402,7 +402,7 @@ app.whenReady().then(async()=>{
     const isolated=overlay.webContents.session
     isolated.setPermissionCheckHandler((contents,permission,origin,details)=>contents===overlay.webContents&&permission==='media'&&details.mediaType!=='video')
     isolated.setPermissionRequestHandler((contents,permission,done,details)=>done(contents===overlay.webContents&&permission==='media'&&!details.mediaTypes?.includes('video')))
-    await overlay.loadFile(path.join(__dirname,'index.html'))
+    await overlay.loadFile(path.join(assets,'index.html'))
 
     if(!fs.existsSync(settingsFile)&&!app.commandLine.hasSwitch('use-fake-device-for-media-stream')){
       const usb=await overlay.webContents.executeJavaScript('findUsbInput()').catch(()=>null)

@@ -4,14 +4,17 @@
 
 <h1 align="center">Zodex Desktop</h1>
 
-## Workspace · 2.2.0 (FJlevrais fork)
+## Workspace · 2.2.1 (FJlevrais fork)
 
 Open **Workspace** above the sidebar account row. This fork adds:
 
 - **Agents** — see loaded subagents, parent chats, times, status and reported tokens. Open a thread or stop its active turn. Only the parent rings on completion.
-- **Usage** — daily totals for the last 31 active days including subagents. Select a date and enter your provider's input, cached input and output USD prices per million tokens. Estimates apply current prices to recorded usage. Missing rates stay unpriced. Usage starts when the workspace is installed, uses local dates and is stored in this app profile. Provider totals can differ.
+- **Usage** — daily token totals for the last 31 active days including subagents, broken down by model, input, cached input and output. Usage starts when the workspace is installed, uses local dates and is stored in this app profile.
 - **Context** — the ring by the model picker shows the percentage used. Hover for tokens remaining or click for Usage. A dash means the provider hasn't reported a context window.
-- **Checkpoints** — in an idle local chat, save a named fork. **Resume copy** starts another branch without advancing the saved fork. At a Git repository root with a commit, optionally include files. This records tracked and non-ignored untracked files in local `refs/zodex/checkpoints/` trees. **Restore files** overwrites saved paths separately from chat, leaves later files in place and adds a pre-restore backup. It does not switch branches or change staged contents. Save editor buffers first. Submodule contents are not snapshotted.
+- **Checkpoints** — in an idle local chat, save a named fork. **Resume copy** starts another branch without advancing the saved fork. At a Git repository root with a commit, optionally include files. **Preview restore** shows affected paths and a diff before you confirm. Changed files invalidate the preview. Restore keeps later files and saves a pre-restore backup. Snapshots use local `refs/zodex/checkpoints/` trees and include tracked and non-ignored untracked files. Save editor buffers first. Submodule contents are not snapshotted.
+- **Skydive** — type a command and press Enter (Shift+Enter for a new line), or choose **Use mic**. Enable the screenshot checkbox to share the display under the cursor. Text skips speech recognition. Desktop actions still need the Python dependencies.
+- **Live settings** — changes apply without relaunching Zodex. Requests already in flight keep their original connection settings. Switching providers reconnects the local worker once active turns finish.
+- **Close** — on Windows, closing the last main window quits Zodex. If AI is working, choose **Keep working** or **Stop AI and quit**.
 - **Updates** — check stable GitHub releases of `FJlevrais/Zodex` and install the matching application archive without running Setup. The updater verifies GitHub's SHA-256 digest, waits for exit, replaces the archive and restarts. To roll back, close Zodex and replace `resources/app.asar` with `resources/app.asar.previous`.
 
 ### One-time upgrade from compatible Windows Zodex installations
