@@ -4,11 +4,14 @@
 
 <h1 align="center">Zodex Desktop</h1>
 
-## [Download Zodex Android](https://github.com/FJlevrais/Zodex/releases/download/android-1/Zodex-Android-1.apk)
+## Downloads
 
-Android 9 or newer. Open **Workspace → Sync** on the current Windows build. Choose a name and your **Wi-Fi** address (or **Tailscale** on both devices), then **Create & share → Pair Android**. Scan the QR with your camera or paste the private link into the app. Use a fresh link for each device.
+- [Windows x64 installer · 2.2.1](https://github.com/FJlevrais/Zodex/releases/download/v2.2.1/Zodex-Setup-v2.2.1-win64.exe) · [Manual ZIP and checksums](https://github.com/FJlevrais/Zodex/releases/tag/v2.2.1)
+- [Android 1.12.1 RC · signed APK](https://github.com/FJlevrais/Zodex/releases/download/android-15-rc/Zodex-Android-15.apk)
 
-Start a **New synced chat** from either device. To continue a regular chat, open it on desktop and use **Sync → Copy current chat**. This creates an independent text-only conversation; the original stays private. Keep Zodex open on the PC. [Setup, updates and building Android](docs/ANDROID.md)
+Android 9 or newer. Open **Workspace → Sync** on the current Windows build. Choose a name and your private network address or **Internet · No phone VPN** with Tailscale Funnel on the PC. Select **Create & share → Pair Android**. Scan the QR with your camera or paste the private link into the app. Use a fresh link for each device.
+
+Paired phones can see supported desktop conversation history. Choose **Enable PC builds** beside the phone for coding tasks and website previews. Keep Zodex open on the PC. [Setup, updates and building Android](docs/ANDROID.md)
 
 ## Workspace · 2.2.1 (FJlevrais fork)
 
