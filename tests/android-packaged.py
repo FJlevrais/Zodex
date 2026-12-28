@@ -45,6 +45,25 @@ with sync_playwright() as pw:
     page.click('#site')
     assert page.evaluate('window.openedSite') == 'test'
     assert page.input_value('textarea') == 'Follow up'
+    page.evaluate('''() => {
+      window.urls=[];Phone.browse=url=>urls.push(url);
+      Phone.request=(key,route,json)=>{
+        const body=JSON.parse(json),c={id:'test',title:'Portfolio',project:'Site',location:'PC',updated:3,revision:2};
+        if(route==='task'&&!body.browse)throw Error('Missing mobile browser flag');
+        const messages=[{role:'user',content:'Open the docs'},{role:'assistant',content:'Visit https://example.org/help.',openPage:'https://example.org/docs'}];
+        receive(key,JSON.stringify(route==='list'?{name:'PC',chats:[c]}:{...c,messages}));
+      };
+    }''')
+    page.fill('textarea', 'Open the docs')
+    page.click('#go')
+    page.evaluate('refresh()')
+    assert page.evaluate('urls') == ['https://example.org/docs']
+    page.get_by_text('https://example.org/help', exact=True).click()
+    page.click('#toggle')
+    page.click('#webpage')
+    page.get_by_label('Website address').fill('example.com')
+    page.get_by_label('Website address').press('Enter')
+    assert page.evaluate('urls.slice(1)') == ['https://example.org/help', 'https://example.com/']
     assert not errors, errors
     browser.close()
     print('Packaged chat passed: retry, unchanged list, 5,000 messages, tools, preview, draft')

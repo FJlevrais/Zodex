@@ -26,6 +26,10 @@ On the PC, **Mobile chats** in the sidebar shows the three most recent phone bui
 
 ## Preview a website on Android
 
+With [Android 1.12 RC](https://github.com/FJlevrais/Zodex/releases/tag/android-14-rc) and the matching PC update, ask “Open https://example.com on my phone” or “Show me the project preview” in a Build chat. The AI can request one opening when its reply arrives in the current chat. Tap the reply's action to reopen it. Regular website links in replies are tappable too. Use **Open website** in the sidebar to type an address manually. **PC browser tabs** remains a read-only view of the PC.
+
+External links and redirects open a separate in-app web view without the PC connection or chat bridge. Back returns to the project after browsing, and × returns to chat. HTTP links are upgraded to HTTPS. HTTP-only sites and app-specific links are unsupported. Extensionless project routes try a matching HTML page, a directory index and finally the root index for client-side routing.
+
 Open a Build chat and tap **Preview site** above the composer. The built-in browser renders the project's actual HTML, CSS, JavaScript, images and fonts from the PC. Use Back, Forward, pinch zoom, Refresh and Close. No PC browser tab or separate browser-sharing grant is needed. The PC must still be online and the project grant active.
 
 The preview serves static files up to 8 MiB each. It looks for `index.html` in `dist`, `build`, `out`, the phone-created project root or `public`. Existing manually chosen projects only expose output directories. External resources, backend servers and development servers are not forwarded. For framework projects ask the agent to produce a static build with local assets.

@@ -20,6 +20,7 @@ public final class Main extends Activity {
     volatile WebView web;
     final Semaphore requests=new Semaphore(12);
     SiteBrowser site;
+    SiteBrowser previewPage;
     Connection account;
     JSONObject update;
     boolean checking,manualCheck,installing,resumed,loading=true,watchPending,asking;
@@ -133,8 +134,9 @@ public final class Main extends Activity {
             @JavascriptInterface public void preview(String id){ui.post(()->{
                 if(web!=view||!resumed||site!=null||!id.matches("[a-f0-9-]{36}"))return;
                 getSystemService(android.view.inputmethod.InputMethodManager.class).hideSoftInputFromWindow(view.getWindowToken(),0);
-                site=new SiteBrowser(Main.this,c,id);root.addView(site);view.setVisibility(View.GONE);view.onPause();
+                site=new SiteBrowser(Main.this,c,id,null);root.addView(site);view.setVisibility(View.GONE);view.onPause();
             });}
+            @JavascriptInterface public void browse(String url){ui.post(()->{if(web==view&&site==null)openWebsite(url);});}
             @JavascriptInterface public void pickFile(String id){ui.post(()->{
                 if(web!=view||fileChat!=null)return;fileChat=id;fileKey=null;
                 try{startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"),14);}
@@ -277,8 +279,23 @@ public final class Main extends Activity {
             if(words!=null && !words.isEmpty())deliver("dictated("+JSONObject.quote(words.get(0))+")");
         }
     }
+    void openWebsite(String url){
+        if(!resumed||web==null||previewPage!=null)return;
+        String address=SiteBrowser.address(url);
+        if(address==null){notice("Use a valid HTTPS website address.");return;}
+        previewPage=site;
+        if(site!=null){site.setVisibility(View.GONE);site.page.onPause();}
+        else{web.setVisibility(View.GONE);web.onPause();}
+        site=new SiteBrowser(this,null,null,address);root.addView(site);
+    }
+    void backToPreview(){
+        if(previewPage==null){closeSite();return;}
+        root.removeView(site);site.dispose();site=previewPage;previewPage=null;
+        site.setVisibility(View.VISIBLE);if(resumed)site.page.onResume();
+    }
     void closeSite(){
         if(site==null)return;
+        if(previewPage!=null){root.removeView(previewPage);previewPage.dispose();previewPage=null;}
         root.removeView(site);site.dispose();site=null;
         if(web!=null){web.setVisibility(View.VISIBLE);if(resumed)resumeChat();}
     }

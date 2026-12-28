@@ -90,7 +90,7 @@ body.themed[data-mode=mesh]{background:radial-gradient(ellipse at 80% 12%,#bdf8e
 <header><button id="toggle" aria-label="Toggle sidebar"><svg><use href="#i-panel"/></svg><svg id="hamburger" viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h16" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg></button><button id="prev" aria-label="Back">←</button><button id="next" aria-label="Forward">→</button><div id="title"><span class="truncate" id="headline"></span><small class="truncate" id="subtitle"></small></div><button id="settings" aria-label="Settings">⋮</button></header>
 <div id="shell"><div id="shade"></div><aside>
 <button id="new"><svg><use href="#i-new"/></svg>New chat</button>
-<button id="browser">▣　Browser tabs</button><button id="archives">▤　Archived chats</button>
+<button id="webpage">◎　Open website</button><button id="browser">▣　PC browser tabs</button><button id="archives">▤　Archived chats</button>
 <button id="search"><svg><use href="#i-search"/></svg>Search</button><input hidden id="find" type="search" placeholder="Search chats">
 <section><div id="projects" hidden><h3><span>Projects</span></h3><button id="project"><svg><use href="#i-folder"/></svg><span class="truncate"></span></button></div>
 <h3><span>Chats</span><button id="create" aria-label="New chat"><svg><use href="#i-new"/></svg></button></h3><div id="chats"></div></section>
@@ -233,6 +233,7 @@ function defaultMode(opening=false){
 }
 function openChat(c={},record=true){
   if(busy)return;
+  awaitingPage=null;
   if(input.value)drafts.set(draftKey(),input.value);else drafts.delete(draftKey());
   if(record){past.push(destination());future.length=0}
   epoch++;chat={id:c.id||'',project:c.project,grant:c.grant,title:c.title,textOnly:c.textOnly,from:c.from,messages:[]};defaultMode(true);
@@ -371,6 +372,32 @@ function approve(r){
 const arrow=$('#go').innerHTML;
 const pageSize=50;
 let historyStart=0,shownId='';
+let awaitingPage=null;
+function openPage(target){
+  if(target==='preview'&&chat.project&&chat.location)return Phone.preview(chat.id);
+  try{
+    const url=new URL(target);
+    if(!['https:','http:'].includes(url.protocol)||url.username||url.password)throw Error();
+    url.protocol='https:';Phone.browse(url.href);
+  }catch{notice('Enter a valid HTTPS address.',true)}
+}
+function maybeOpenPage(){
+  if(!awaitingPage||chat.working||chat.id!==awaitingPage.id)return;
+  const {text}=awaitingPage;awaitingPage=null;
+  const last=chat.messages.at(-1);
+  if(last?.role==='assistant'&&last.openPage&&chat.messages.at(-2)?.content===text&&
+     !document.hidden&&$('#overlay').hidden&&!input.value)openPage(last.openPage);
+}
+$('#webpage').onclick=()=>{
+  if(!wide.matches)side(false);
+  menu('Open website',[],'Enter a web address to browse inside Zodex.');
+  const field=el($('#menu'),'input','');field.type='url';field.placeholder='https://example.com';field.setAttribute('aria-label','Website address');
+  const go=el($('#menu'),'button','Open',()=>{
+    const address=field.value.trim();if(!address)return field.focus();
+    closeMenu();openPage(/^[a-z][\w+.-]*:/i.test(address)?address:'https://'+address);
+  });
+  field.onkeydown=e=>{if(e.key==='Enter')go.click()};field.focus();
+};
 $('#site').onclick=()=>Phone.preview(chat.id);
 function draw(){
   $('#site').hidden=!chat.id||!chat.location||!chat.project;
@@ -419,7 +446,17 @@ function renderMessages(parent,start,end,expanded){
     const a=el(parent,'article','');a.setAttribute('aria-label',m.role==='user'?'You':'Assistant');
     if(m.role==='user'){a.className='mine';a.textContent=m.content;if(m.tools?.length)toolList(parent,m.tools,index,expanded);continue}
     m.content.split('```').forEach((part,i)=>{
-      if(i%2)el(a,'pre',part);else part.split(/(\*\*[^\n]+?\*\*)/g).forEach((s,j)=>el(a,j%2?'strong':'span',j%2?s.slice(2,-2):s));
+      if(i%2)el(a,'pre',part);else part.split(/(\*\*[^\n]+?\*\*)/g).forEach((s,j)=>{
+        const span=el(a,j%2?'strong':'span',''),text=j%2?s.slice(2,-2):s;
+        let pos=0;
+        for(const match of text.matchAll(/https?:\/\/[^\s<>"`]+/gi)){
+          const link=match[0].replace(/[.,;:!?)\]]+$/,'');
+          span.append(text.slice(pos,match.index));
+          const b=el(span,'button',link,()=>openPage(link));b.style.cssText='display:inline;color:var(--accent);text-decoration:underline;overflow-wrap:anywhere;white-space:normal;text-align:left';
+          pos=match.index+link.length;
+        }
+        span.append(text.slice(pos));
+      });
     });
     const copy=el(a,'button','',async()=>{
       try{await navigator.clipboard.writeText(m.content)}catch{
@@ -431,6 +468,10 @@ function renderMessages(parent,start,end,expanded){
       copy.textContent='Copied';setTimeout(()=>{copy.innerHTML='<svg><use href="#i-copy"/></svg>'},1800);
     });
     copy.setAttribute('aria-label','Copy');copy.innerHTML='<svg><use href="#i-copy"/></svg>';
+    if(m.openPage){
+      const action=el(parent,'button',m.openPage==='preview'?'◉ Open project preview':'↗ Open '+m.openPage,()=>openPage(m.openPage));
+      action.className='tools';action.style.overflowWrap='anywhere';
+    }
     if(m.tools?.length)toolList(parent,m.tools,index,expanded);
   }
 }
@@ -481,7 +522,7 @@ async function refresh(){
     if(chat.id&&(!chat.updated||summary.updated!==chat.updated||summary.title!==chat.title||(summary.fileCount||0)!==(chat.files?.length||0)||summary.revision!==chat.messages.length||!!summary.working!==!!chat.working||summary.review!==chat.review?.key||(summary.tools||0)!==(chat.working?(chat.toolCount??chat.tools?.length??0):0))){
       const result=await request('chat',{id:chat.id});if(current!==epoch)return;
       const pos=thread.scrollTop,reading=chat.updated&&thread.scrollHeight-pos-thread.clientHeight>90;
-      chat=result;draw();if(reading)thread.scrollTop=pos;
+      chat=result;draw();if(reading)thread.scrollTop=pos;maybeOpenPage();
     }
     failures=0;network.hidden=true;
     if($('#status').textContent===waitingForPC)notice('Connected. Send again when ready.');
@@ -519,8 +560,11 @@ async function send(){
   }
   busy=true;epoch++;input.readOnly=true;$('#go').disabled=$('#plus').disabled=$('#mic').disabled=true;notice('Working…');
   try{
-    const result=await request(chat.project?'task':'send',{id:chat.id,from:chat.from,text,revision:chat.messages.length,grant:chat.grant,model:model||undefined,effort:effort||undefined});
+    const browse=/\b(open|browse|show|preview|launch|visit|navigate|display|go to|take me to|ouvre|affiche|montre|ouvrir|voir)\b/i.test(text);
+    const result=await request(chat.project?'task':'send',{id:chat.id,from:chat.from,text,revision:chat.messages.length,grant:chat.grant,browse,model:model||undefined,effort:effort||undefined});
+    awaitingPage=browse?{id:result.id,text}:null;
     drafts.delete(draftKey());chat=result;input.value='';resize();notice();draw();
+    maybeOpenPage();
     if(chat.working&&chat.project)try{Phone.watch()}catch{notice('Task started. Keep the app open for updates.',true)}
   }catch(e){notice(e.message+' Check the chat before sending again.',true)}
   finally{busy=false;input.readOnly=false;$('#go').disabled=$('#plus').disabled=$('#mic').disabled=false;refresh()}
