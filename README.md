@@ -15,6 +15,8 @@ Paired phones can see supported desktop conversation history. Choose **Enable PC
 
 ## Workspace · 2.2.1 (FJlevrais fork)
 
+For the latest source build on Windows x64, close Zodex and run `installer\setup-cli.ps1` to install the official OpenAI CLI package with SHA-512 and publisher checks. Run `py installer/upgrade-local.py --apply` to install the matching desktop changes. For local speech and desktop controls, see [Skydive setup and checks](docs/SKYDIVE.md).
+
 Open **Workspace** above the sidebar account row. This fork adds:
 
 - **Agents** — see loaded subagents, parent chats, times, status and reported tokens. Open a thread or stop its active turn. Only the parent rings on completion.

@@ -5,6 +5,20 @@
     var fs = require('fs');
     var os = require('os');
     var path = require('path');
+    // Keep the official Windows CLI package intact, including its matching helpers.
+    if (process.platform === 'win32' && process.resourcesPath && !process.env.CODEX_CLI_PATH) {
+      var officialRoot = path.join(process.resourcesPath, 'openai-cli');
+      if (fs.existsSync(path.join(officialRoot, 'codex-package.json'))) {
+        var cli = path.join(officialRoot, 'bin', 'codex.exe');
+        if (!fs.existsSync(cli)) {
+          var runtime = require('electron');
+          runtime.dialog.showErrorBox('Zodex', 'The OpenAI CLI installation is incomplete. Check Windows security reports and repair the official CLI before restarting Zodex.');
+          runtime.app.exit(1);
+          return;
+        }
+        process.env.CODEX_CLI_PATH = cli;
+      }
+    }
     // Keep Zodex completely separate from a normal Codex install:
     // all config, auth and app state live under ~/.zodex and %APPDATA%\Zodex.
     var dir = path.join(os.homedir(), '.zodex');

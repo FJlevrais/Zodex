@@ -184,7 +184,7 @@ function historyTool(rows,p,after){
 }
 
 // Run a separate, ephemeral CLI turn. Never use the visible Electron window.
-function runTask({dir, folder, messages, signal, model, effort, review, progress, activity, canBrowse, executable=path.join(process.resourcesPath,'codex.exe')}) {
+function runTask({dir, folder, messages, signal, model, effort, review, progress, activity, canBrowse, executable=process.env.CODEX_CLI_PATH||path.join(process.resourcesPath,'codex.exe')}) {
   const args=['app-server','--stdio','-c','approval_policy=on-request','-c','approvals_reviewer=user'];
   const prompt=['You are the PC coding agent for a phone user. For requests to build or change something, implement it in the current project, verify the result and report the files you actually changed. For a new website with no framework requested, prefer a directly openable index.html. For ordinary questions just answer. Use project files and command-line tools only. Do not control desktop windows, keyboard, mouse or UI. If approval is unavailable, explain the blocker.',
     canBrowse?phoneBrowser+' For a request to show or preview this project, use ZODEX_OPEN preview instead after verifying the static index.html exists. Do not launch a PC browser.':'',

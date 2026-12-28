@@ -16,6 +16,12 @@ test('screen questions pass the captured display to vision without running sugge
   const ask=require('node:vm').runInNewContext(source.slice(source.indexOf('function filterActions'),source.indexOf('app.whenReady()'))+'\nanswer',context);
   await ask(null,'What is open on my screen?');
   assert.deepEqual(events,[9,'shot.jpg',0,'A window','shot.jpg']);
+  events.length=0;
+  await ask(null,'Décris mon écran');
+  assert.deepEqual(events,[9,'shot.jpg',0,'A window','shot.jpg']);
+  events.length=0;
+  await ask(null,'Ne regarde pas mon écran');
+  assert.ok(!events.includes(9)&&!events.includes('shot.jpg'));
   context.selectedDisplay=null;events.length=0;
   await ask(null,'What do you see?');
   assert.equal(events.length,1);assert.match(events[0],/checkbox/);

@@ -88,7 +88,7 @@ function loadProviders() {
   return list.filter(p => p && p.baseUrl && p.apiKey && Array.isArray(p.models) && p.models.length).map(p=>({...p,desktop:null}));
 }
 
-function sleep(ms) { return new Promise(r => setTimeout(r, Math.max(0, ms))); }
+const {setTimeout: sleep} = require('node:timers/promises');
 
 function contentText(value) {
   if (typeof value === 'string') return value;
@@ -196,28 +196,43 @@ async function askChat(provider, model, { text, image, history }, signal) {
 // Only Skydive's existing action filter/executor should perform user requests.
 function askDesktop(executable, desktop, model, {text,image,history}, signal) {
   return new Promise((resolve,reject)=>{
+    signal.throwIfAborted();
     const cwd=fs.mkdtempSync(path.join(os.tmpdir(),'skydive-'));
+    const cleanup=()=>fs.rm(cwd,{recursive:true,force:true,maxRetries:3},()=>{});
     const args=['app-server','--stdio','--disable','shell_tool','-c','web_search=disabled','-c','mcp_servers={}'];
-    const child=require('node:child_process').spawn(executable,args,{
-      cwd,env:{...process.env,CODEX_HOME:desktop},windowsHide:true,signal,stdio:['pipe','pipe','ignore']
-    });
+    let child;
+    try{
+      child=require('node:child_process').spawn(executable,args,{
+        cwd,env:{...process.env,CODEX_HOME:desktop},windowsHide:true,stdio:['pipe','pipe','ignore']
+      });
+    }catch(error){cleanup();return reject(error);}
     let threadId,raw='',done=false;
+    const abort=()=>finish(signal.reason);
     function finish(error){
       if(done)return;
-      done=true;child.stdin.end();child.kill();
+      done=true;
+      signal.removeEventListener('abort',abort);
+      try{child.stdin.end();}catch{}
+      if(!child.killed&&child.exitCode==null)try{child.kill();}catch{}
       if(error||!raw.trim())reject(error||Error('Empty desktop response'));
       else resolve({ok:true,raw:raw.trim()});
     }
-    child.once('error',finish);
+    signal.addEventListener('abort',abort,{once:true});
+    child.on('error',finish);
     child.once('close',()=>{
-      fs.rm(cwd,{recursive:true,force:true,maxRetries:3},()=>{});
+      cleanup();
       finish(Error('Desktop client stopped'));
     });
+    if(!child.stdin||!child.stdout)return finish(Error('Desktop streams unavailable'));
     child.stdin.on('error',finish);
-    const send=msg=>child.stdin.write(JSON.stringify(msg)+'\n');
-    require('node:readline').createInterface({input:child.stdout}).on('line',line=>{
+    function send(msg){
+      if(done)return;
+      try{child.stdin.write(JSON.stringify(msg)+'\n');}catch(error){finish(error);}
+    }
+    require('node:readline').createInterface({input:child.stdout}).on('error',finish).on('line',line=>{
       if(done)return;
       let event;try{event=JSON.parse(line);}catch{return;}
+      if(!event||typeof event!=='object')return;
       const {id,result,method,params,error}=event;
       if(error)return finish(Error('Desktop request failed: '+error.code));
       if(method&&id!=null)return send({id,error:{code:-32601,message:'Tools unavailable in Skydive'}});
@@ -232,8 +247,9 @@ function askDesktop(executable, desktop, model, {text,image,history}, signal) {
         if(image)input.push({type:'localImage',path:path.resolve(image)});
         send({id:3,method:'turn/start',params:{threadId,effort:'low',input}});
       }else if(threadId&&params?.threadId===threadId){
-        if(method==='item/completed'&&params.item.type==='agentMessage')raw=params.item.text;
+        if(method==='item/completed'&&params.item?.type==='agentMessage'&&typeof params.item.text==='string')raw=params.item.text;
         if(method==='turn/completed'){
+          if(!params.turn)return finish(Error('Invalid desktop turn'));
           if(params.turn.status==='completed')return finish();
           const code=params.turn.error?.codexErrorInfo;
           const status=typeof code==='string'?code:Object.keys(code||{})[0];
@@ -247,7 +263,7 @@ function askDesktop(executable, desktop, model, {text,image,history}, signal) {
 
 async function callOnce(provider, model, payload, signal) {
   if(provider.desktop&&provider.wire==='responses'&&process.resourcesPath){
-    const exe=path.join(process.resourcesPath,'codex.exe');
+    const exe=process.env.CODEX_CLI_PATH||path.join(process.resourcesPath,'codex.exe');
     if(fs.existsSync(exe)&&fs.existsSync(path.join(provider.desktop,'config.toml')))
       return askDesktop(exe,provider.desktop,model,payload,signal);
   }
@@ -255,8 +271,11 @@ async function callOnce(provider, model, payload, signal) {
   return call(provider, model, payload, signal);
 }
 
-async function ask({ text, image, history }) {
-  const providers = loadProviders();
+async function ask({ text, image, history, signal }) {
+  signal?.throwIfAborted();
+  let providers;
+  try { providers = loadProviders(); }
+  catch { throw Object.assign(Error('Invalid Skydive configuration'), { friendly: 'Could not read Skydive provider settings.' }); }
   const attempts = [];
   for (const provider of providers) {
     const models = image ? (Array.isArray(provider.vision) ? provider.vision : []) : provider.models;
@@ -266,25 +285,35 @@ async function ask({ text, image, history }) {
     throw Object.assign(new Error('Skydive provider is not configured'), { friendly: 'Skydive provider is not configured.' });
   }
   const errors = [];
-  let rateLimited = 0;
+  const statuses = [];
+  const limited = [];
   let retryWait = 0;
   const payload = { text, image, history };
-  const runAttempt = async ({ provider, model }) => {
+  const runAttempt = async (attempt, retry = false) => {
+    signal?.throwIfAborted();
+    const { provider, model } = attempt;
     const controller = new AbortController();
+    const cancel = () => controller.abort(signal.reason);
+    signal?.addEventListener('abort', cancel, { once: true });
     const timeout = setTimeout(() => controller.abort(), image ? 60000 : 30000);
     try {
       const result = await callOnce(provider, model, payload, controller.signal);
+      controller.signal.throwIfAborted();
       if (result.ok) return { raw: result.raw, provider: provider.name, model };
       const safeDetail = String(result.detail || 'empty response').replace(/sk-[A-Za-z0-9_-]+/g, 'sk-***').slice(0, 140);
+      statuses.push(result.status);
       errors.push(`${provider.name}/${model}: HTTP ${result.status} ${safeDetail}`);
-      if (result.status === 429) {
-        rateLimited++;
-        retryWait = Math.min(3000, Math.max(1200, result.retry || 1500));
+      if (!retry && result.status === 429) {
+        limited.push(attempt);
+        retryWait = Math.max(retryWait, 1200, result.retry || 1500);
       }
     } catch (error) {
-      errors.push(`${provider.name}/${model}: ${error && error.name === 'AbortError' ? 'timeout' : (error && error.message) || 'network error'}`);
+      signal?.throwIfAborted();
+      statuses.push(controller.signal.aborted ? 'timeout' : 'error');
+      errors.push(`${provider.name}/${model}: ${controller.signal.aborted ? 'timeout' : (error && error.message) || 'network error'}`);
     } finally {
       clearTimeout(timeout);
+      signal?.removeEventListener('abort', cancel);
     }
     return null;
   };
@@ -292,18 +321,19 @@ async function ask({ text, image, history }) {
     const ok = await runAttempt(attempt);
     if (ok) return ok;
   }
-  if (rateLimited > 0) {
-    await sleep(retryWait || 1500);
-    for (const attempt of attempts) {
-      const ok = await runAttempt(attempt);
+  if (limited.length) {
+    await sleep(retryWait, undefined, { signal });
+    for (const attempt of limited) {
+      const ok = await runAttempt(attempt, true);
       if (ok) return ok;
     }
   }
-  const friendly = rateLimited >= attempts.length
+  const friendly = statuses.every(status=>status===429)
     ? 'Skydive is rate limited right now. Try again in a few seconds.'
+    : statuses.some(status=>status===401||status===403) ? 'Skydive was denied access. Check your provider key and model permissions.'
     : providers[0]?.desktop && providers[0].wire==='responses'
-    ? errors.some(e=>e.endsWith(': timeout')) ? 'Skydive timed out waiting for desktop chat.' : 'Skydive could not reach the desktop model. Check your provider and model in Zodex settings.'
-    : errors.some(e=>/HTTP (401|403) /.test(e)) ? 'Skydive was denied access. Check your provider key and model permissions.'
+    ? statuses.includes('timeout') ? 'Skydive timed out waiting for desktop chat.' : 'Skydive could not reach the desktop model. Check your provider and model in Zodex settings.'
+    : statuses.includes('timeout') ? 'Skydive timed out waiting for the provider.'
     : 'Skydive provider is unavailable right now. Try again soon.';
   throw Object.assign(new Error('All Skydive models failed: ' + errors.join(' | ')), { friendly });
 }
