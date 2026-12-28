@@ -20,6 +20,14 @@ namespace ZodexSetup
             if (string.IsNullOrEmpty(target) || target.Trim().Length == 0) throw new Exception("Choose an install folder");
             string dest = Path.GetFullPath(target.Trim().Trim('"'));
             if (dest.Length <= 3) throw new Exception("Choose a folder on a drive, not the drive root");
+            string prefix = dest.TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
+            string[] protectedRoots = {
+                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "Zodex"),
+                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".zodex")
+            };
+            foreach (string folder in protectedRoots)
+                if (prefix.StartsWith(folder + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
+                    throw new Exception("Choose an installation folder outside your Zodex profile.");
             Directory.CreateDirectory(dest);
             log("Installing Zodex Desktop v" + Version + " to " + dest);
             log("Extracting application files...");
@@ -39,7 +47,11 @@ namespace ZodexSetup
                         if (rel.Length > 0)
                         {
                             rel = rel.Replace('/', Path.DirectorySeparatorChar);
-                            string full = Path.Combine(dest, rel);
+                            string full = Path.GetFullPath(Path.Combine(dest, rel));
+                            if (!full.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)) throw new Exception("Invalid package path");
+                            foreach (string folder in protectedRoots)
+                                if (full.StartsWith(folder + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
+                                    throw new Exception("Package cannot overwrite Zodex profile files.");
                             if (e.Name.Length == 0 || rel.EndsWith(Path.DirectorySeparatorChar.ToString()))
                             {
                                 Directory.CreateDirectory(full);

@@ -9,7 +9,7 @@ function notifications() {
   const alerts = [];
   const window = {};
   vm.runInNewContext(source.slice(source.indexOf('function shouldAnnounceCompletion'), source.indexOf('function buildSkyButton')), {
-    window, handleLimit() {}, skyStatus: kind => alerts.push(kind)
+    window, compactJobs:new Map(), handleLimit() {}, skyStatus: kind => alerts.push(kind)
   });
   return { alerts, task: window.zyloTask };
 }
@@ -24,6 +24,9 @@ test('spawn and follow-up turns stay quiet until the parent finishes', () => {
   complete('child', {});
   complete('child', agent);
   complete('nested', agent);
+  complete('nested', {source:{subagent:{}}});
+  complete('nested', {subagentParentThreadId:'main'});
+  task('complete',{threadId:'main',turn:{status:'completed'}},{},manager,true);
   assert.deepEqual(alerts, []);
   complete('main', { source: 'vscode', turns: [{ items: [{ type: 'collabAgentToolCall' }] }] });
   assert.deepEqual(alerts, ['done']);

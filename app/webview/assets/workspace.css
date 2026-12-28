@@ -1,3 +1,15 @@
+#zy-native-appearance {display:grid;gap:10px;margin-bottom:22px;min-width:0}
+#zy-native-appearance small,.zy-tools small {opacity:.72;font-size:12px}
+#zy-update,.zy-create button,.zy-tools button {cursor:pointer;background:color-mix(in srgb,currentColor 6%,transparent);border-radius:10px;padding:8px 12px}
+#zy-update {font-size:12px;flex:none;padding:6px 9px;-webkit-app-region:no-drag}
+#zy-update:hover,.zy-create button:hover,.zy-tools button:hover {background:color-mix(in srgb,currentColor 12%,transparent)}
+.zy-create summary {cursor:pointer;font-weight:500;font-size:13px}
+.zy-create>div,.zy-create label {display:flex;align-items:center;flex-wrap:wrap;gap:8px;font-size:12px;padding:6px 0}
+.zy-create input[type=text] {padding:7px;border:1px solid #8886;border-radius:8px;max-width:100%;background:transparent}
+.zy-create input[type=color] {width:26px;height:26px;cursor:pointer}
+.zy-tools {display:grid;gap:8px}
+.zy-tools button {display:grid;text-align:left;gap:4px;padding:14px}
+.sky-themes button span {overflow-wrap:anywhere}
 #zx-workspace, #zx-launch, #zx-meter {
   --line: color-mix(in srgb,currentColor 13%,transparent);
   --tint: color-mix(in srgb,currentColor 6%,transparent);

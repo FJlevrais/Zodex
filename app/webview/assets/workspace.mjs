@@ -90,6 +90,11 @@ const header = node('header');
 header.append(node('h2', 'Workspace'), button('Close', () => panel.close()));
 panel.append(header, nav, body, message);
 const pages = { Agents: showAgents, Usage: showUsage, Checkpoints: showPoints, Sync: showSync, Updates: showUpdates };
+window.zodexOpenWorkspace = name => {
+  if (busy || !Object.hasOwn(pages, name)) return;
+  message.textContent = '';
+  openTab(name);
+};
 for (const name of Object.keys(pages)) nav.append(button(name, () => openTab(name)));
 function openTab(name) {
   if (tab === 'Sync') stopSyncView();

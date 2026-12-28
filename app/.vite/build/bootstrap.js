@@ -446,7 +446,7 @@ function playSkyAlert(kind){
   player.stdin.on('error',()=>{});
   player.stdin.end(skySounds[kind].split(',')[1]);
 }
-function skyNotify({kind,model,effort,title,audio}) {
+function skyNotify({kind,model,effort,title,audio,turnId}) {
   const {BrowserWindow,Notification,nativeImage}=require('electron');
   const titles={working:'Working',question:'Waiting for your answer',error:'Task failed',done:'Task completed',idle:'Ready'};
   if(kind!=='model'&&!Object.hasOwn(titles,kind))return;
@@ -456,14 +456,33 @@ function skyNotify({kind,model,effort,title,audio}) {
     discord.apply(readSettings());
   }
   if(kind==='model'||kind==='working')return;
-  if(audio===true&&Object.hasOwn(skySounds,kind))playSkyAlert(kind);
-  const win=BrowserWindow.getAllWindows().find(window=>globalThis.zodexSpinner?.has(window))||BrowserWindow.getAllWindows().find(window=>!window.isDestroyed()&&window.isVisible()&&window.getTitle().toLowerCase().match(/codex|zodex/))||BrowserWindow.getAllWindows().find(window=>window.isMinimized());
+  if(turnId&&skyFinished.has(turnId))return;
+  if(turnId&&(kind==='done'||kind==='error')){
+    skyFinished.add(turnId);
+    if(skyFinished.size>256)skyFinished.delete(skyFinished.values().next().value);
+  }
+  if(audio===true&&Object.hasOwn(skySounds,kind))try{playSkyAlert(kind)}catch{}
+  const windows=BrowserWindow.getAllWindows().filter(w=>!w.isDestroyed()&&!w.getParentWindow()&&!w.isAlwaysOnTop());
+  const win=windows.find(w=>globalThis.zodexSpinner?.has(w))||windows.find(w=>w.isFocused())||windows.find(w=>w.isVisible()||w.isMinimized());
   if(!win)return;
-  clearTimeout(skyTimer);
+  skyClear?.();
   const spinner=globalThis.zodexSpinner;
-  const clear=()=>{spinner?.dismiss(win);if(!win.isDestroyed()&&!spinner?.has(win)){win.setProgressBar(-1);win.setOverlayIcon(null,'')}};
-  clear();
-  if(kind==='idle')return;
+  const click=(_event,input)=>{if(input.type==='mouseDown')clear()};
+  const clear=()=>{
+    if(skyClear!==clear)return;
+    skyClear=null;
+    clearTimeout(skyTimer);
+    spinner?.dismiss(win);
+    win.removeListener('focus',clear);
+    win.removeListener('closed',clear);
+    if(!win.isDestroyed()){
+      win.webContents.removeListener('before-input-event',clear);
+      win.webContents.removeListener('before-mouse-event',click);
+      if(!spinner?.has(win)){win.setProgressBar(-1);win.setOverlayIcon(null,'')}
+    }
+  };
+  skyClear=clear;
+  if(kind==='idle')return clear();
   const color={question:[255,207,54],error:[255,102,128],done:[70,205,135]}[kind];
   const bitmap=Buffer.alloc(32*32*4);
   for(let row=0;row<32;row++)for(let col=0;col<32;col++){
@@ -479,13 +498,19 @@ function skyNotify({kind,model,effort,title,audio}) {
     win.setProgressBar(1,{mode:kind==='error'?'error':kind==='question'?'paused':'normal'});
   };
   if(spinner)spinner.notice(win,display);else display();
-  if(!win.isFocused()&&Notification.isSupported()){
+  if((kind==='done'||!win.isFocused())&&Notification.isSupported())try{
     const notice=new Notification({title:typeof title==='string'&&title.trim()?title.replace(/\s+/g,' ').trim().slice(0,90):'Codex',body:titles[kind],silent:true});
     notice.on('click',()=>{if(!win.isDestroyed()){win.show();win.focus()}});notice.show();
-  }
-  skyTimer=setTimeout(clear,kind==='done'?5000:30000);
+  }catch{}
+  if(kind==='done'){
+    win.once('focus',clear);
+    win.once('closed',clear);
+    win.webContents.on('before-input-event',clear);
+    win.webContents.on('before-mouse-event',click);
+  }else skyTimer=setTimeout(clear,30000);
 }
-var skyTimer,activeModel,activeEffort;
+var skyTimer,skyClear,activeModel,activeEffort;
+const skyFinished=new Set();
 
     /* Retry relay: 429 (~60s), 5xx/network, upstream_error SSE frames, early stream end / stalls. */
     function createZyloRelay(initialEndpoint, initiallyEnabled, options) {

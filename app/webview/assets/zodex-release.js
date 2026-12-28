@@ -46,19 +46,20 @@
       <section><p><b>Checkpoints.</b> Review affected files and a diff before restoring. If files change, preview again.</p>
       <p><b>Skydive.</b> Type a command or choose Use mic. Screen sharing is optional.</p>
       <p><b>Desktop.</b> Settings apply without relaunching. Closing the last window exits Zodex and asks first if AI is working.</p></section>
-      <section hidden><p><b>Workspace.</b> Monitor subagents, track daily tokens, save checkpoints and check for updates in the sidebar.</p>
+      <section hidden><p><b>Appearance.</b> Try the 2018 galaxy theme or create a custom palette.</p>
+      <p><b>Workspace.</b> Monitor subagents, track daily tokens, save checkpoints and check for updates from Zylo Settings &gt; Others or the sidebar.</p>
       <p><b>Live context.</b> Select the ring next to your model to see remaining tokens.</p></section>
-      <section hidden><p><b>Changelog.</b> A small notice appears once per version and disappears after six seconds. Reopen this history from Zylo API &gt; Appearance.</p>
+      <section hidden><p><b>Changelog.</b> A small notice appears once per version and disappears after six seconds. Reopen this history from Zylo Settings &gt; Appearance.</p>
       <p><b>Display.</b> Reduced Settings redraws and removed repeated chat fades to help prevent flickering.</p></section>
       <section hidden><p><b>Startup.</b> Skydive loads when you open it. Chat rendering and request processing do less work.</p>
       <p><b>Connection.</b> Check recent provider responses with the optional status indicator. Temporary 503 errors get additional retries.</p>
       <p><b>Controls.</b> Choose Max effort or use the version menu above to revisit earlier updates.</p></section>
-      <section hidden><p><b>Automatic retries.</b> Temporary connection errors retry before output starts. Rate limits wait at least a minute. Change this in Zylo API &gt; Connection.</p>
+      <section hidden><p><b>Automatic retries.</b> Temporary connection errors retry before output starts. Rate limits wait at least a minute. Change this in Zylo Settings &gt; Connection.</p>
       <p><b>Models and themes.</b> Use /models or /connect to choose a model or provider. Themes are back in Appearance.</p>
       <p><b>Startup.</b> New local profiles open as Guest automatically. Long model names have more room in the composer.</p>
       </section>
       <section hidden><p><b>Automatic retries.</b> Retry temporary 503 errors until recovery or cancellation.</p><p><b>Effort controls.</b> Preview effort as you drag.</p><p><b>Skydive beta.</b> Customize shortcuts and remember the overlay position.</p></section>
-      <section hidden><p><b>Zylo API.</b> Connect your own compatible provider and choose a model.</p><p><b>Desktop tools.</b> Slash commands and Discord Rich Presence.</p></section>
+      <section hidden><p><b>Zylo Settings.</b> Connect your own compatible provider and choose a model.</p><p><b>Desktop tools.</b> Slash commands and Discord Rich Presence.</p></section>
       <footer><button type="button" autofocus>Got it</button></footer>`;
     const selector=dialog.querySelector('select');
     selector.onchange=()=>dialog.querySelectorAll('section').forEach((section,index)=>section.hidden=index!==selector.selectedIndex);
