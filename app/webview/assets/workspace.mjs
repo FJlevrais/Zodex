@@ -144,7 +144,7 @@ async function showSync() {
     },'primary'),button('Stop sharing',async()=>{ await mobile('disable'); await showSync(); }));
     const online = state.host==='internet' ? 'Internet sharing on · Android 1.1+ works over mobile data or any Wi-Fi. Keep the PC online.' : `Online at ${state.host} · Keep Zodex open on this network.`;
     body.replaceChildren(block(state.name || 'Your desktop account',state.online ? online : state.error || 'Choose a connection for your phone.'), controls,hint,
-      node('p','Choose a project to allow background AI tasks for a phone. Phone navigation and typing stay separate from this window. Shared text chats remain available without project access.'));
+      node('p','Paired devices see desktop chat history, synced messages and shared files. Continue conversations here without changing your active desktop tab. Choose a project only for background file edits and commands.'));
     if (!state.name) return;
     for (const d of state.devices) {
       const row=block(d.name,d.folder ? `PC tasks · ${d.folder}` : 'Paired '+new Date(d.created).toLocaleString(),
@@ -165,10 +165,10 @@ async function showSync() {
       await mobile('copy',{title:thread.name || thread.preview,messages}); await showSync();
     }));
     body.append(actions);
-    for (const c of state.chats) body.append(block(c.title,(c.project?c.project+' · ':'')+(c.working ? 'Working…' : new Date(c.updated).toLocaleString()),button('Open',()=>syncChat(c.id)),button('Delete',async()=>{
+    for (const c of state.chats) body.append(block(c.title,(c.desktop?'Desktop · ':c.project?c.project+' · ':'')+(c.fileCount?`${c.fileCount} files · `:'')+(c.working ? 'Working…' : new Date(c.updated).toLocaleString()),button('Open',()=>syncChat(c.id)),...(c.desktop?[]:[button('Delete',async()=>{
       const confirm = button('Delete for all devices',async()=>{await mobile('delete',{id:c.id});await showSync();});
       stopSyncView(); body.replaceChildren(block(c.title,'This permanently deletes the synced copy.',button('Cancel',showSync),confirm));
-    })));
+    })])));
     syncTimer = setInterval(async()=>{
       if (busy || inviting || !state.online) return;
       const next = await mobile('status');
@@ -188,16 +188,23 @@ async function syncChat(id) {
       if (generation === syncGeneration) { message.textContent=''; await syncChat(next.id); }
     } finally { input.disabled=false; }
   },'primary');
-  body.replaceChildren(block(chat.title || 'New synced chat',chat.project?`PC task · ${chat.project} · Continue on your phone`:'Text only · Shared with paired devices', button('Back',showSync)),log);
+  const files=node('div');
+  const attach=button('Share file',async()=>{
+    const result=await mobile('pickFile',{id});if(!result||generation!==syncGeneration)return;
+    if(!id){const draft=input.value;await syncChat(result.id);const editor=body.querySelector('textarea');if(editor)editor.value=draft;}
+    else{chat=await mobile('chat',{id});draw();}
+  });
+  body.replaceChildren(block(chat.title || 'New synced chat',chat.project?`PC task · ${chat.project} · Continue on your phone`:chat.desktop?'Desktop history · Replies here stay in Sync':'Shared with paired devices',attach,button('Back',showSync)),log,files);
   if(!chat.project)body.append(input,send);
   function draw() {
+    files.replaceChildren(...(chat.files||[]).map(f=>block(f.name,Math.ceil(f.size/1024)+' KB',button('Save',()=>mobile('saveFile',{id,key:f.key})),...(f.embedded?[]:[button('Remove',async()=>{await mobile('removeFile',{id,key:f.key});chat=await mobile('chat',{id});draw()})]))));
     log.replaceChildren(...chat.messages.map(m=>block(m.role==='user'?'You':'Zodex',m.content)));
     log.scrollTop=log.scrollHeight;
   }
   draw(); input.focus();
   if (id) syncTimer=setInterval(async()=>{
     if (busy) return;
-    try { const next=await mobile('chat',{id}); if (generation===syncGeneration && next.messages.length!==chat.messages.length) { chat=next; draw(); } }
+    try { const next=await mobile('chat',{id}); if (generation===syncGeneration && (next.updated!==chat.updated||next.messages.length!==chat.messages.length)) { chat=next; draw(); } }
     catch (e) { if (generation===syncGeneration) {stopSyncView(); message.textContent=e.message;} }
   },3500);
 }

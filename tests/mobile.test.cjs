@@ -89,7 +89,40 @@ test('pair once, sync across devices, reject stale writes, persist and revoke', 
   assert.equal((await revoked).allow,false);
   assert.ok(running.signal.aborted);
   assert.equal((await post('task',request,first.token)).status,403);
+  const data=Buffer.from([0,1,2,255]).toString('base64');
+  const uploaded=await post('attach',{id:chat.id,data,name:'../example.bin'},first.token);
+  assert.equal(uploaded.status,200);
+  assert.ok(!uploaded.file.name.includes('/'));
+  const file={id:chat.id,key:uploaded.file.key};
+  assert.equal((await sync.local('file',file)).data,data);
+  assert.equal((await post('file',file,second.token)).data,data);
+  assert.equal((await post('file',{...file,key:'../account.json'},second.token)).status,404);
+  assert.equal((await post('attach',{id:turn.id,data,name:'other.bin'},second.token)).status,404);
+  const privateFile=await sync.local('attach',{id:turn.id,data,name:'task.bin'});
+  assert.equal((await post('file',{id:turn.id,key:privateFile.file.key},second.token)).status,404);
+  const session=path.join(dir,'sessions','2026','12','28');fs.mkdirSync(session,{recursive:true});
+  const original='12345678-1234-1234-1234-123456789abc';
+  const rows=[{type:'session_meta',payload:{id:original,source:'vscode',thread_source:'user'}},
+    {type:'event_msg',payload:{type:'user_message',message:'Desktop prompt'}},
+    {type:'response_item',payload:{role:'user',content:[{type:'input_image',image_url:'data:image/png;base64,'+data}]}},
+    {type:'event_msg',payload:{type:'agent_reasoning',message:'hidden'}},
+    {type:'event_msg',payload:{type:'agent_message',message:'Desktop answer'}}];
+  const rollout=path.join(session,'rollout-test.jsonl');
+  fs.writeFileSync(rollout,rows.map(row=>JSON.stringify(row)).join('\n')+'\n');
   sync.stop(); sync=createSync(options); await sync.ready;
+  assert.equal((await post('file',file,second.token)).data,data);
+  await sync.local('removeFile',file);
+  assert.equal((await post('file',file,first.token)).status,404);
+  const desktop=await post('chat',{id:original},first.token);
+  assert.deepEqual(desktop.messages.map(m=>m.content),['Desktop prompt','Desktop answer']);
+  assert.equal((await post('file',{id:original,key:desktop.files[0].key},first.token)).data,data);
+  const sent=await post('send',{id:original,revision:2,text:'Phone follow-up'},first.token);
+  assert.equal(sent.messages.length,4);
+  assert.equal((await sync.local('chat',{id:original})).messages[3].content,'Reply to Phone follow-up');
+  assert.ok(!fs.readFileSync(rollout,'utf8').includes('Phone follow-up'));
+  fs.appendFileSync(rollout,JSON.stringify({type:'event_msg',payload:{type:'user_message',message:'Next prompt'}})+'\n');
+  assert.equal((await post('send',{id:original,revision:4,text:'Conflict'},first.token)).status,409);
+  assert.equal((await post('chat',{id:original},second.token)).messages.length,5);
   assert.equal((await post('chat',{id:chat.id},second.token)).messages[2].content,'Desktop');
   const state=await sync.local('status');
   assert.ok(!JSON.stringify(state).includes(first.token));

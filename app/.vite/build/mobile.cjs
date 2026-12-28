@@ -178,6 +178,76 @@ function runTask({dir, folder, messages, signal, model, effort, review, progress
   });
 }
 
+// The desktop owns its rollouts. Read only user-visible events; keep mobile replies separate.
+function desktopHistory(dir){
+  const sessions=path.join(dir,'sessions'),cache=new Map();
+  let last=0,reading;
+  async function scan(){
+    const seen=new Set(),names=new Map();
+    try{
+      const index=await fs.promises.readFile(path.join(dir,'session_index.jsonl'),'utf8');
+      for(const line of index.split('\n'))if(line.trim()){
+        try{const row=JSON.parse(line);names.set(row.id,row.thread_name)}catch{}
+      }
+    }catch{}
+    async function visit(folder,depth){
+      const entries=await fs.promises.readdir(folder,{withFileTypes:true}).catch(()=>[]);
+      for(const entry of entries){
+        const file=path.join(folder,entry.name);
+        if(entry.isDirectory()&&depth<3&&/^\d{2,4}$/.test(entry.name)){await visit(file,depth+1);continue;}
+        if(!entry.isFile()||!/^rollout-.*\.jsonl$/.test(entry.name))continue;
+        try{
+          const stat=await fs.promises.stat(file),prev=cache.get(file);
+          seen.add(file);
+          if(prev?.mtime===stat.mtimeMs&&prev.size===stat.size){if(prev.chat)prev.chat.title=names.get(prev.chat.id)||prev.title;continue;}
+          let chat,meta=false,started=false;
+          const stream=fs.createReadStream(file,{encoding:'utf8'});
+          const lines=require('node:readline').createInterface({input:stream,crlfDelay:Infinity});
+          try{for await(const line of lines){
+            if(meta && !line.includes('event_msg') && !line.includes('input_image'))continue;
+            let row;try{row=JSON.parse(line)}catch{continue;}
+            const p=row.payload;if(!p)continue;
+            if(!meta){
+              if(row.type!=='session_meta'||p.source!=='vscode'||p.thread_source!=='user'||!/^[a-f0-9-]{36}$/.test(p.id))break;
+              meta=true;chat={id:p.id,desktop:true,messages:[],files:[],images:new Map(),updated:Math.floor(stat.mtimeMs)};continue;
+            }
+            if(row.type==='response_item'&&p.role==='user'&&Array.isArray(p.content)){
+              for(const part of p.content){
+                if(part.type!=='input_image'||typeof part.image_url!=='string'||part.image_url.length>2800000)continue;
+                const match=/^data:image\/(png|jpeg|webp);base64,([a-zA-Z0-9+/=]+)$/.exec(part.image_url);
+                if(!match)continue;
+                const key=hash(match[2]);if(chat.images.has(key)||chat.files.length>=40)continue;
+                chat.images.set(key,match[2]);chat.files.push({key,name:`Image ${chat.files.length+1}.${match[1]}`,size:Buffer.byteLength(match[2],'base64'),embedded:true});
+              }
+            }
+            if(row.type!=='event_msg')continue;
+            if(p.type==='task_started')started=true;
+            if(['task_complete','turn_aborted'].includes(p.type))started=false;
+            if(p.type==='thread_rolled_back'){
+              let n=p.num_turns;while(n>0&&chat.messages.length)if(chat.messages.pop().role==='user')n--;
+              chat.files=[];chat.images.clear();
+            }
+            if(['user_message','agent_message'].includes(p.type)&&typeof p.message==='string'&&p.message.trim()){
+              chat.messages.push({role:p.type==='user_message'?'user':'assistant',content:p.message,at:Date.parse(row.timestamp)||0});
+            }
+          }}finally{lines.close();stream.destroy();}
+          const title=chat?.messages.find(m=>m.role==='user')?.content.slice(0,75);
+          if(chat){chat.title=names.get(chat.id)||title||'Desktop chat';chat.active=started;}
+          cache.set(file,{mtime:stat.mtimeMs,size:stat.size,chat,title});
+        }catch{cache.delete(file);}
+      }
+    }
+    await visit(sessions,0);
+    for(const file of cache.keys())if(!seen.has(file))cache.delete(file);
+    last=Date.now();
+  }
+  return async(force=false)=>{
+    if(force||Date.now()-last>2500)reading??=scan().finally(()=>{reading=null});
+    await reading;
+    return new Map([...cache.values()].filter(x=>x.chat?.messages.length).map(x=>[x.chat.id,x.chat]));
+  };
+}
+
 function createSync({ dir, answer, settings=()=>({}), hosts = addresses, listenPort = port, funnel = openFunnel, task = runTask }) {
   const root = path.join(dir, 'mobile');
   const accountFile = path.join(root, 'account.json');
@@ -185,6 +255,43 @@ function createSync({ dir, answer, settings=()=>({}), hosts = addresses, listenP
   const pending = new Set();
   const jobs=new Map();
   const chats = new Map();
+  const history=desktopHistory(dir);
+  let native=new Map();
+  async function refreshHistory(force=false){native=await history(force);}
+  function conversation(key){
+    const c=chats.get(key),source=native.get(key);
+    if(!source)return c?.desktop?undefined:c;
+    const {images,...base}=source;
+    return {...base,updated:Math.max(base.updated,c?.updated||0),files:[...base.files,...c?.files||[]],
+      messages:[...base.messages,...c?.messages||[]].sort((a,b)=>a.at-b.at)};
+  }
+  const filePath=key=>{
+    if(!/^[a-f0-9-]{36}$/.test(key))fail('Invalid file identifier.');
+    return path.join(root,'attachments',key);
+  };
+  function attach({id:key,name,data},device){
+    if(typeof data!=='string'||!data.length||data.length>2796204||!/^[A-Za-z0-9+/]+={0,2}$/.test(data))fail('Choose a file up to 2 MB.');
+    const bytes=Buffer.from(data,'base64');
+    if(bytes.length>2097152||bytes.toString('base64')!==data)fail('Invalid file or larger than 2 MB.');
+    name=String(name||'file').replace(/[\\/:*?"<>|\x00-\x1f\u202a-\u202e\u2066-\u2069]/g,'_').slice(0,120).replace(/[. ]+$/,'')||'file';
+    const chat=key?get(key,device):{id:id(),title:name,messages:[]};
+    if(chat.working||pending.has(chat.id))fail('Wait for this reply to finish.',409);
+    const c=chats.get(chat.id)||{id:chat.id,desktop:chat.desktop,title:chat.title,messages:[]};
+    if(c.files?.length>=40)fail('This chat has reached its file limit.');
+    const used=[...chats.values()].reduce((n,x)=>n+(x.files||[]).reduce((s,f)=>s+f.size,0),0);
+    if(used+bytes.length>256*1024*1024)fail('Shared file storage is full. Remove files on the PC.');
+    const file={key:id(),name,size:bytes.length};
+    fs.mkdirSync(path.join(root,'attachments'),{recursive:true});
+    fs.writeFileSync(filePath(file.key),bytes,{flag:'wx',mode:0o600});
+    try{put({...c,files:[...c.files||[],file],updated:Date.now()});}
+    catch(e){fs.unlinkSync(filePath(file.key));throw e;}
+    return {id:chat.id,file};
+  }
+  function download({id,key},device){
+    const f=get(id,device).files?.find(item=>item.key===key);
+    if(!f)fail('File no longer available.',404);
+    return {name:f.name,data:f.embedded?native.get(id).images.get(key):fs.readFileSync(filePath(f.key),'base64')};
+  }
   const save = (file, value) => {
     try {
       fs.mkdirSync(root, {recursive:true});
@@ -209,11 +316,11 @@ function createSync({ dir, answer, settings=()=>({}), hosts = addresses, listenP
   }
   function list(device) {
     return { name:account.name, theme, ...(device?preferences(settings):{}), project:device?.folder && path.basename(device.folder), grant:device?.grant,
-      chats:[...chats.values()].filter(c=>!device || !c.owner || c.owner===device.id).map(({id,title,updated,messages,project}) =>
-      ({id,title,updated,project,revision:messages.length,working:pending.has(id),review:jobs.get(id)?.reviews.values().next().value?.data.key,tools:jobs.get(id)?.tools.length})).sort((a,b) => b.updated-a.updated) };
+      chats:[...new Set([...chats.keys(),...native.keys()])].map(conversation).filter(c=>c&&(!device || !c.owner || c.owner===device.id)).map(({id,title,updated,messages,project,desktop,files}) =>
+      ({id,title,updated,project,desktop,fileCount:files?.length||0,revision:messages.length,working:pending.has(id),review:jobs.get(id)?.reviews.values().next().value?.data.key,tools:jobs.get(id)?.tools.length})).sort((a,b) => b.updated-a.updated) };
   }
   function get(key,device) {
-    const c = chats.get(key);
+    const c = conversation(key);
     if (!c || (device && c.owner && c.owner!==device.id)) fail('Chat not found.', 404);
     const job=jobs.get(key);
     return {...c,review:device?job?.reviews.values().next().value?.data:undefined,tools:job?.tools||c.tools,working:pending.has(key),interrupted:!!c.owner && !pending.has(key) && c.messages.at(-1)?.role==='user'};
@@ -258,20 +365,23 @@ function createSync({ dir, answer, settings=()=>({}), hosts = addresses, listenP
   }
   async function send({id:key, text, revision, model, effort}) {
     if (typeof text !== 'string' || !text.trim() || text.length > 16000) fail('Enter 1–16,000 characters.');
-    const c = key ? chats.get(key) : {id:id(), title:text.trim().slice(0,75), messages:[]};
+    if(key)await refreshHistory(true);
+    const c = key ? conversation(key) : {id:id(), title:text.trim().slice(0,75), messages:[]};
     if (c?.owner) fail('Continue this PC task from its paired phone.',403);
     if (!c || c.messages.length !== revision || pending.has(c.id)) fail('Chat changed. Refresh before sending.',409);
     if (pending.size >= 3) fail('Wait for another reply to finish.',429);
     pending.add(c.id);
     try {
-      const messages = [...c.messages, {role:'user', content:text.trim()}];
+      const user={role:'user', content:text.trim(),at:Date.now()};
+      const messages = [...c.messages,user].map(({role,content})=>({role,content}));
       let content;
       preferences(settings,{model,effort});
       try { content = await answer(messages,{model,effort}); }
       catch (err) { if (err.status === 502) throw err; fail('Could not reach the desktop AI provider.',502); }
-      const next = {...c, messages:[...messages,{role:'assistant',content}], updated:Date.now()};
+      const local=chats.get(c.id)||{id:c.id,title:c.title,desktop:c.desktop,messages:[]};
+      const next = {...local, messages:[...local.messages,user,{role:'assistant',content,at:Date.now()}], updated:Date.now()};
       put(next);
-      return next;
+      return conversation(c.id);
     } finally { pending.delete(c.id); }
   }
   function unpair(key) { cancelJobs(key); update({...account, devices:account.devices.filter(d => d.id !== key)}); }
@@ -286,6 +396,12 @@ function createSync({ dir, answer, settings=()=>({}), hosts = addresses, listenP
     }
     const device = /^Bearer [a-f0-9]{64}$/.test(auth) && account.devices.find(d => d.hash === hash(auth.slice(7)));
     if (!device) fail('Pair this device again.',401);
+    if(['/list','/chat','/attach','/file'].includes(url)){
+      await refreshHistory();
+      if(!account.devices.some(d=>d.id===device.id))fail('Pair this device again.',401);
+    }
+    if(url==='/attach')return attach(body,device);
+    if(url==='/file')return download(body,device);
     if (url === '/live') fail('Window control was retired. Update Zodex Android to 1.4 or newer.',410);
     if (url === '/list') return list(device);
     if (url === '/chat') return get(body.id,device);
@@ -318,9 +434,10 @@ function createSync({ dir, answer, settings=()=>({}), hosts = addresses, listenP
     res.setHeader('Cache-Control','no-store');
     try {
       if (req.method !== 'POST' || req.headers.origin || req.headers['content-type'] !== 'application/json') fail('JSON POST required.',405);
+      if(req.url==='/attach'&&!account.devices.some(d=>d.hash===hash((req.headers.authorization||'').slice(7))))fail('Pair this device again.',401);
       const chunks = []; let length = 0;
       for await (const chunk of req) {
-        if ((length += chunk.length) > 100000) fail('Request too large.',413);
+        if ((length += chunk.length) > (req.url==='/attach'?5600000:100000)) fail('Request too large.',413);
         chunks.push(chunk);
       }
       let body;
@@ -372,6 +489,14 @@ function createSync({ dir, answer, settings=()=>({}), hosts = addresses, listenP
       devices:account?.devices.map(({id,name,created,folder}) => ({id,name,created,folder})) || [], ...account && list()};
   }
   async function local(action, input = {}) {
+    if(account&&['status','chat','attach','file'].includes(action))await refreshHistory();
+    if(action==='attach')return attach(input);
+    if(action==='file')return download(input);
+    if(action==='removeFile'){
+      const c=chats.get(input.id),file=c?.files?.find(f=>f.key===input.key);
+      if(!file||pending.has(c.id))fail('File unavailable or chat busy.');
+      put({...c,files:c.files.filter(f=>f!==file),updated:Date.now()});fs.unlinkSync(filePath(file.key));return;
+    }
     if(action==='theme'){
       const {base,pane,ink,accent,glow,mode}=input;
       if(![base,pane,ink,accent,glow].every(v=>typeof v==='string'&&/^#[0-9a-f]{6}$/i.test(v)) ||
@@ -419,7 +544,9 @@ function createSync({ dir, answer, settings=()=>({}), hosts = addresses, listenP
       }
       case 'delete':
         if (!chats.has(input.id) || pending.has(input.id)) fail('Chat unavailable or busy.');
-        fs.unlinkSync(path.join(root,input.id+'.json')); chats.delete(input.id); break;
+        fs.unlinkSync(path.join(root,input.id+'.json'));
+        for(const f of chats.get(input.id).files||[])fs.rmSync(filePath(f.key),{force:true});
+        chats.delete(input.id); break;
       default: fail('Invalid action.');
     }
     return status();

@@ -7,6 +7,9 @@ import android.os.*;
 import android.view.*;
 import android.webkit.*;
 import android.widget.*;
+import java.io.*;
+import android.net.Uri;
+import android.util.Base64;
 import java.util.concurrent.*;
 import org.json.JSONObject;
 
@@ -18,6 +21,7 @@ public final class Main extends Activity {
     Connection account;
     JSONObject update;
     boolean checking;
+    String fileChat,fileKey;
 
     void notice(String message){Toast.makeText(this,message,Toast.LENGTH_LONG).show();}
     @Override public void onCreate(Bundle saved){
@@ -90,6 +94,16 @@ public final class Main extends Activity {
             }
             @JavascriptInterface public void settings(){ui.post(()->{if(web==view)menu();});}
             @JavascriptInterface public void closeApp(){ui.post(()->{if(web==view)moveTaskToBack(true);});}
+            @JavascriptInterface public void pickFile(String id){ui.post(()->{
+                if(web!=view)return;fileChat=id;
+                try{startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"),14);}
+                catch(ActivityNotFoundException e){notice("No file picker available.");}
+            });}
+            @JavascriptInterface public void saveFile(String id,String key,String name){ui.post(()->{
+                if(web!=view)return;fileChat=id;fileKey=key;
+                try{startActivityForResult(new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("application/octet-stream").putExtra(Intent.EXTRA_TITLE,name),15);}
+                catch(ActivityNotFoundException e){notice("No file picker available.");}
+            });}
             @JavascriptInterface public void dictate(){ui.post(()->{
                 if(web!=view)return;
                 try{startActivityForResult(new Intent(android.speech.RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
@@ -146,6 +160,32 @@ public final class Main extends Activity {
     }
     @Override protected void onActivityResult(int request,int result,Intent data){
         super.onActivityResult(request,result,data);
+        if((request==14||request==15)&&result==RESULT_OK&&data!=null&&web!=null&&fileChat!=null){
+            Uri uri=data.getData();if(uri==null||!"content".equals(uri.getScheme()))return;
+            Connection c=account;WebView view=web;String id=fileChat,key=fileKey;fileChat=null;
+            pool.execute(()->{
+                try{
+                    JSONObject payload=new JSONObject().put("id",id);
+                    if(request==14){
+                        String column=android.provider.OpenableColumns.DISPLAY_NAME,name="file";
+                        try(android.database.Cursor cursor=getContentResolver().query(uri,new String[]{column},null,null,null)){
+                            if(cursor!=null&&cursor.moveToFirst())name=cursor.getString(0);
+                        }
+                        try(InputStream in=getContentResolver().openInputStream(uri);ByteArrayOutputStream out=new ByteArrayOutputStream()){
+                            byte[] buf=new byte[16384];int n;
+                            while((n=in.read(buf))!=-1){if(out.size()+n>2097152)throw new IOException("Choose a file up to 2 MB.");out.write(buf,0,n);}
+                            payload.put("name",name).put("data",Base64.encodeToString(out.toByteArray(),Base64.NO_WRAP));
+                        }
+                        String target=c.post("attach",payload).getString("id");
+                        ui.post(()->{if(web==view)view.evaluateJavascript("uploaded("+JSONObject.quote(id)+","+JSONObject.quote(target)+")",null);});
+                    }else{
+                        byte[] bytes=Base64.decode(c.post("file",payload.put("key",key)).getString("data"),Base64.DEFAULT);
+                        try(OutputStream out=getContentResolver().openOutputStream(uri,"wt")){out.write(bytes);}
+                        ui.post(()->notice("File saved."));
+                    }
+                }catch(Exception e){ui.post(()->notice("File transfer failed: "+e.getMessage()));}
+            });
+        }
         if(request==12 && result==RESULT_OK && data!=null && web!=null){
             java.util.ArrayList<String> words=data.getStringArrayListExtra(android.speech.RecognizerIntent.EXTRA_RESULTS);
             if(words!=null && !words.isEmpty())web.evaluateJavascript("dictated("+JSONObject.quote(words.get(0))+")",null);

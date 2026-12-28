@@ -216,6 +216,20 @@ function register({ ipcMain, dialog, app, BrowserWindow, nativeImage }, sky, set
     const frame = event.senderFrame;
     if (!frame || frame !== event.sender.mainFrame || !frame.url.startsWith('app://-/')) throw Error('Invalid app window.');
     await ready;
+    if(action==='pickFile'){
+      const win=BrowserWindow.fromWebContents(event.sender);
+      const selected=await dialog.showOpenDialog(win,{title:'Share file in synced chat (2 MB max)',properties:['openFile']});
+      if(selected.canceled)return;
+      const file=selected.filePaths[0],stat=await fs.stat(file);
+      if(!stat.isFile()||stat.size>2097152)throw Error('Select a file up to 2 MB.');
+      return sync.local('attach',{id:input.id,name:path.basename(file),data:await fs.readFile(file,'base64')});
+    }
+    if(action==='saveFile'){
+      const file=await sync.local('file',input);
+      const target=await dialog.showSaveDialog(BrowserWindow.fromWebContents(event.sender),{title:'Save synced file',defaultPath:path.join(app.getPath('downloads'),file.name)});
+      if(!target.canceled)await fs.writeFile(target.filePath,Buffer.from(file.data,'base64'));
+      return;
+    }
     if(action==='project'){
       const device=(await sync.local('status')).devices.find(d=>d.id===input?.id);
       if(!device)throw Error('Pair this phone first.');

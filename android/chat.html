@@ -72,7 +72,7 @@ body.themed[data-mode=mesh]{background:radial-gradient(ellipse at 80% 12%,#bdf8e
 <h3><span>Chats</span><button id="create" aria-label="New chat"><svg><use href="#i-new"/></svg></button></h3><div id="chats"></div></section>
 <button id="prefs"><svg><use href="#i-settings"/></svg>Settings</button><button id="workspace">❖　Workspace</button></aside>
 <main class="empty"><nav><button id="compose" aria-label="New chat"><svg><use href="#i-new"/></svg></button><button id="history" aria-label="Chats"><svg><use href="#i-chat"/></svg></button></nav>
-<div id="thread"></div><div id="dock"><h1>What should we work on?</h1><button hidden id="alert">Review request</button><div id="status" role="status"></div>
+<div id="thread"></div><div id="dock"><h1>What should we work on?</h1><button hidden id="alert">Review request</button><button hidden id="files"></button><div id="status" role="status"></div>
 <div id="box"><textarea rows="2" maxlength="16000" placeholder="Ask Codex anything" aria-label="Message"></textarea>
 <div class="bar"><button id="plus" aria-label="Add text"><svg><use href="#i-plus"/></svg></button><button id="permission" aria-label="Permissions"><svg><use href="#i-hand"/></svg><span>Chat only</span>⌄</button><div class="spacer"></div>
 <button id="model" class="glass"><span class="truncate">Desktop default</span><span id="effort"></span>⌄</button><button id="mic" aria-label="Dictate"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="9" y="3" width="6" height="12" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg></button><button id="go" aria-label="Send"><svg><use href="#i-send"/></svg></button></div></div>
@@ -132,7 +132,7 @@ function list(){
   for(const c of info.chats){
     if(!c.title.toLowerCase().includes($('#find').value.toLowerCase()))continue;
     const b=el(box,'button','',()=>openChat(c));if(c.id===chat.id)b.className='current';
-    el(b,'span',(c.project?c.project+' / ':'')+c.title).className='truncate';
+    el(b,'span',(c.desktop?'PC · ':c.project?c.project+' / ':'')+c.title).className='truncate';
     const m=Math.floor((Date.now()-c.updated)/60000);el(b,'small',c.working?'•••':m<1?'now':m<60?m+'m':m<1440?Math.floor(m/60)+'h':Math.floor(m/1440)+'d');
   }
 }
@@ -158,9 +158,19 @@ function menu(title,entries,help=''){
   for(const [label,fn,selected] of entries){const b=el(m,'button',label,()=>{closeMenu();fn()});if(selected)el(b,'small','✓')}
   $('#overlay').hidden=false;m.scrollTop=0;
 }
-$('#plus').onclick=()=>menu('Add text',[['Insert code block',()=>{input.setRangeText('```\n\n```',input.selectionStart,input.selectionEnd,'end');input.selectionStart=input.selectionEnd-=4;input.focus();resize()}],['Insert selected chat as context',()=>menu('Chat context',info.chats.filter(c=>!c.project).map(c=>[c.title,async()=>{
+function share(){
+  if(busy||chat.working)return notice('Wait for the reply to finish.',true);
+  if(chat.project&&!chat.id)return notice('Send your first task before sharing files here.',true);
+  Phone.pickFile(chat.id);
+}
+function uploaded(from,id){
+  if(!from&&chat.id===''&&!busy&&!chat.project){drafts.set(id,input.value);openChat({id});drafts.delete('new')}
+  notice('File shared.');refresh();
+}
+$('#files').onclick=()=>menu('Shared files',(chat.files||[]).map(f=>[f.name+' · '+Math.ceil(f.size/1024)+' KB ↓',()=>Phone.saveFile(chat.id,f.key,f.name)]),'Tap a file to save it on this device.');
+$('#plus').onclick=()=>menu('Add to chat',[['Share file · up to 2 MB',share],['Insert code block',()=>{input.setRangeText('```\n\n```',input.selectionStart,input.selectionEnd,'end');input.selectionStart=input.selectionEnd-=4;input.focus();resize()}],['Insert selected chat as context',()=>menu('Chat context',info.chats.filter(c=>!c.project).map(c=>[c.title,async()=>{
   const current=epoch;try{const data=await request('chat',{id:c.id});if(current===epoch){input.value=(input.value+'\n'+data.messages.map(m=>m.role+': '+m.content).join('\n')).slice(0,16000);resize()}}catch(e){notice(e.message,true)}
-}]))]]);
+}]))]],'Sharing copies the file into this chat for download. Files are not sent to the model.');
 const levels={'':'Default',low:'Low',medium:'Medium',high:'High',xhigh:'Extra High'};
 const pretty=s=>s?s.replace(/^gpt-/,'GPT-').replace(/-([a-z])/g,(_,c)=>' '+c.toUpperCase()):'Desktop default';
 function selection(){$('#model span').textContent=pretty(model||info.model);$('#effort').textContent=effort?levels[effort]:''}
@@ -194,6 +204,7 @@ function approve(r){
 }
 const arrow=$('#go').innerHTML;
 function draw(){
+  const count=chat.files?.length||0;$('#files').hidden=!count;$('#files').textContent='▱  '+count+' shared file'+(count===1?'':'s')+'  ›';
   $('main').classList.toggle('empty',!chat.id);$('#headline').textContent=chat.title||'New chat';$('#subtitle').textContent=chat.project||info.name||'No project';document.body.classList.toggle('running',!!chat.working);
   $('#prev').disabled=!past.length;$('#next').disabled=!future.length;
   $('#scope span').textContent=chat.project||'No project';$('#permission span').textContent=chat.project?'Build':'Chat';
@@ -220,8 +231,11 @@ async function refresh(){
     const data=await request('list');if(current!==epoch)return;info=data;applyTheme(data.theme);list();selection();
     if(errorText&&$('#status').dataset.network==='yes')notice();
     const summary=data.chats.find(c=>c.id===chat.id);
-    if(chat.id&&(!summary||summary.revision!==chat.messages.length||!!summary.working!==!!chat.working||summary.review!==chat.review?.key||(summary.tools||0)!==(chat.working?chat.tools?.length||0:0))){
-      const result=await request('chat',{id:chat.id});if(current!==epoch)return;chat=result;draw();
+    if(chat.id&&!summary){openChat({},false);notice('This conversation is no longer shared.',true);return}
+    if(chat.id&&(!chat.updated||summary.updated!==chat.updated||summary.title!==chat.title||(summary.fileCount||0)!==(chat.files?.length||0)||summary.revision!==chat.messages.length||!!summary.working!==!!chat.working||summary.review!==chat.review?.key||(summary.tools||0)!==(chat.working?chat.tools?.length||0:0))){
+      const result=await request('chat',{id:chat.id});if(current!==epoch)return;
+      const pos=thread.scrollTop,reading=chat.updated&&thread.scrollHeight-pos-thread.clientHeight>90;
+      chat=result;draw();if(reading)thread.scrollTop=pos;
     }
   }catch(e){if(current===epoch){notice(e.message,true);$('#status').dataset.network='yes'}}
   finally{polling=false;if(current!==epoch)refresh()}
@@ -229,7 +243,7 @@ async function refresh(){
 async function send(){
   if(busy)return;
   if(chat.working){if(chat.project){try{await request('stop',{id:chat.id});refresh()}catch(e){notice(e.message,true)}}return}
-  const text=input.value.trim();if(!text||(chat.id&&!chat.messages.length))return;
+  const text=input.value.trim();if(!text||(chat.id&&!chat.updated))return;
   busy=true;epoch++;input.readOnly=true;$('#go').disabled=true;notice('Working…');$('#status').dataset.network='no';
   try{
     const result=await request(chat.project?'task':'send',{id:chat.id,text,revision:chat.messages.length,grant:chat.grant,model:model||undefined,effort:effort||undefined});
