@@ -6,7 +6,10 @@ const number = n => n.toLocaleString();
 const read = (key, fallback) => JSON.parse(localStorage.getItem('workspace.' + key) || 'null') ?? fallback;
 const write = (key, value) => localStorage.setItem('workspace.' + key, JSON.stringify(value));
 const ledger = () => read('usage', { threads:{}, days:{} });
-const activeId = () => decodeURIComponent(location.pathname.match(/^\/local\/([^/]+)/)?.[1] || '');
+function activeId() {
+  const value=location.pathname.match(/^\/local\/([^/]+)/)?.[1] || '';
+  try{return decodeURIComponent(value)}catch{return ''}
+}
 const chat = () => manager?.getConversation(activeId());
 let manager, unsubscribe, tab = 'Agents', busy = false, usageError = '';
 const baselines = new Map();
@@ -66,10 +69,11 @@ function button(label, action, cls) {
   const b = node('button', label, cls);
   b.type = 'button';
   b.onclick = async () => {
-    if (busy) return;
-    busy = true; b.disabled = true; message.textContent = '';
-    try { await action(); } catch (err) { message.textContent = err.message; }
-    finally { busy = false; b.disabled = false; }
+    if (b.disabled || (busy && !header.contains(b) && !(tab==='Sync'&&(nav.contains(b)||b.dataset.back)))) return;
+    const operation=Symbol();
+    busy = operation; b.disabled = true; message.textContent = '';
+    try { await action(); } catch (err) { if(busy===operation)message.textContent = err.message; }
+    finally { if(busy===operation)busy=false; b.disabled = false; }
   };
   return b;
 }
@@ -103,6 +107,18 @@ function stopSyncView() {
   if (inviting) mobile('cancel').catch(console.error);
   inviting = false;
 }
+function pollSync(callback,delay){
+  const generation=syncGeneration;
+  let running=false;
+  clearInterval(syncTimer);
+  syncTimer=setInterval(async()=>{
+    if(running||busy||generation!==syncGeneration)return;
+    running=true;
+    try{await callback();}
+    catch(e){if(generation===syncGeneration){stopSyncView();message.textContent=e.message||'Sync unavailable. Reopen Sync to retry.';}}
+    finally{running=false;}
+  },delay);
+}
 panel.addEventListener('close', stopSyncView);
 async function showSync() {
   stopSyncView();
@@ -135,8 +151,7 @@ async function showSync() {
       const until = Date.now()+120000;
       body.replaceChildren(block('Pair with '+state.name,'Scan with your phone camera or paste the link into Zodex. Private, single use, expires in two minutes.',button('Cancel',showSync)),canvas,
         button('Copy pairing link',async()=>{ await navigator.clipboard.writeText(link); message.textContent='Pairing link copied.'; }));
-      clearInterval(syncTimer);
-      syncTimer = setInterval(async()=>{
+      pollSync(async()=>{
         if (Date.now()>until || (await mobile('status')).devices.length !== state.devices.length) {
           if (generation === syncGeneration) showSync();
         }
@@ -169,12 +184,12 @@ async function showSync() {
       const confirm = button('Delete for all devices',async()=>{await mobile('delete',{id:c.id});await showSync();});
       stopSyncView(); body.replaceChildren(block(c.title,'This permanently deletes the synced copy.',button('Cancel',showSync),confirm));
     })])));
-    syncTimer = setInterval(async()=>{
+    pollSync(async()=>{
       if (busy || inviting || !state.online) return;
       const next = await mobile('status');
       if (generation === syncGeneration && JSON.stringify(next)!==JSON.stringify(state)) showSync();
     },3500);
-  } catch (e) { message.textContent=e.message; }
+  } catch (e) { if(generation===syncGeneration)message.textContent=e.message; }
 }
 async function syncChat(id) {
   stopSyncView(); const generation = syncGeneration;
@@ -194,7 +209,8 @@ async function syncChat(id) {
     if(!id){const draft=input.value;await syncChat(result.id);const editor=body.querySelector('textarea');if(editor)editor.value=draft;}
     else{chat=await mobile('chat',{id});draw();}
   });
-  body.replaceChildren(block(chat.title || 'New synced chat',chat.project?`PC task · ${chat.project} · Continue on your phone`:chat.desktop?'Desktop history · Replies here stay in Sync':'Shared with paired devices',attach,button('Back',showSync)),log,files);
+  const back=button('Back',showSync);back.dataset.back='true';
+  body.replaceChildren(block(chat.title || 'New synced chat',chat.project?`PC task · ${chat.project} · Continue on your phone`:chat.desktop?'Desktop history · Replies here stay in Sync':'Shared with paired devices',attach,back),log,files);
   if(!chat.project)body.append(input,send);
   function draw() {
     files.replaceChildren(...(chat.files||[]).map(f=>block(f.name,Math.ceil(f.size/1024)+' KB',button('Save',()=>mobile('saveFile',{id,key:f.key})),...(f.embedded?[]:[button('Remove',async()=>{await mobile('removeFile',{id,key:f.key});chat=await mobile('chat',{id});draw()})]))));
@@ -202,7 +218,7 @@ async function syncChat(id) {
     log.scrollTop=log.scrollHeight;
   }
   draw(); input.focus();
-  if (id) syncTimer=setInterval(async()=>{
+  if (id) pollSync(async()=>{
     if (busy) return;
     try { const next=await mobile('chat',{id}); if (generation===syncGeneration && (next.updated!==chat.updated||next.messages.length!==chat.messages.length)) { chat=next; draw(); } }
     catch (e) { if (generation===syncGeneration) {stopSyncView(); message.textContent=e.message;} }
@@ -307,6 +323,7 @@ function showUpdates() {
   const check = button('Check for updates', async () => {
     message.textContent = 'Checking GitHub…';
     const info = await desktop.check();
+    if(!panel.open || !check.isConnected)return;
     if (!info.version) { message.textContent = info.empty ? 'No releases published on this fork yet.' : 'You’re up to date.'; return; }
     message.textContent = '';
     body.replaceChildren(block('Zodex ' + info.version, `${(info.size / 1048576).toFixed(1)} MB · App package only`, button('Update and restart', async () => {
@@ -331,7 +348,8 @@ function syncPalette(){
   const base=pick('--bg-canvas',pick('--color-token-main-surface-primary',dark?'#171717':'#ffffff'));
   const colors=[base,pick('--zy-pane',pick('--vscode-sideBar-background',base)),pick('--text-primary',pick('--color-token-foreground',dark?'#fafafa':'#181818')),pick('--accent',pick('--color-accent-blue','#3580dc')),pick('--zy-glow',base)];
   const signature=JSON.stringify([name,...colors]);if(signature===sentPalette)return;
-  const ctx=document.createElement('canvas').getContext('2d');
+  const ctx=document.createElement('canvas').getContext('2d',{willReadFrequently:true});
+  if(!ctx)return;
   const [canvas,pane,ink,accent,glow]=colors.map(value=>{
     ctx.clearRect(0,0,1,1);ctx.fillStyle=value;ctx.fillRect(0,0,1,1);
     return '#'+Array.from(ctx.getImageData(0,0,1,1).data.slice(0,3),n=>n.toString(16).padStart(2,'0')).join('');
@@ -341,7 +359,6 @@ function syncPalette(){
   mobile('theme',{base:canvas,pane,ink,accent,glow,mode}).catch(()=>{sentPalette=''});
 }
 function tick() {
-  syncPalette();
   if (window.zyloLocalManager && manager !== window.zyloLocalManager) connect(window.zyloLocalManager);
   reportActivity();
   const row = document.getElementById('zylo-account-row');
@@ -362,5 +379,15 @@ function tick() {
   if (panel.open && !busy && tab === 'Agents' && !body.contains(document.activeElement)) showAgents();
 }
 if (window === window.top && !document.documentElement.matches('.compact-window')) {
-  document.body.append(panel); tick(); setInterval(tick, 1000);
+  document.body.append(panel);
+  const failures=new Set();
+  function refreshWorkspace(){
+    for(const update of [tick,syncPalette]){
+      try{update();failures.delete(update)}catch(e){
+        if(!failures.has(update))console.error('Workspace refresh failed',update.name,e);
+        failures.add(update);
+      }
+    }
+  }
+  setInterval(refreshWorkspace,1000);refreshWorkspace();
 }

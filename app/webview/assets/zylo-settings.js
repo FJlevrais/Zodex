@@ -260,23 +260,39 @@ button[aria-label="Dictate"]:hover svg {color:var(--accent,currentColor)}
     } catch {}
     renderAccountChip();
   }
+  let configRequest=0;
   async function loadConfig() {
+    const pane=document.getElementById('zylo-settings-pane');
+    if(!pane)return;
+    const request=++configRequest;
+    const controls=[inAccount,inPlan,inBase,inKey,inModel,inUA,inRpc,inPresence,inClient,inDetails,inState,inSafe,retryBox,pane.querySelector('[data-zy-save]')].filter(Boolean);
+    for(const control of controls)control.disabled=true;
+    const banner=document.createElement('div');banner.setAttribute('role','status');banner.textContent='Loading settings…';pane.prepend(banner);
     try {
-      const r = await fetch(API + '/config');
-      if (r.ok) {
-        const j = await r.json();
-        cfg = { ...DEFAULTS, ...j };
-        if (Array.isArray(j.models) && j.models.length) {
-          const enabled = new Set(String(j.enabledModels || '').split(',').filter(Boolean));
-          MODELS = j.models.filter(m => !enabled.size || enabled.has(m));
-          if (inModel) {
-            inModel.replaceChildren(...MODELS.map(m => el('option', { value: m, text: modelLabel(m) })));
-            inPresence.replaceChildren(new Option('Auto (current model)', 'auto'), ...MODELS.map(m => new Option(modelLabel(m), m)));
-          }
+      await saves;
+      const r = await fetch(API + '/config',{signal:AbortSignal.timeout(10000)});
+      if(!r.ok)throw Error('HTTP '+r.status);
+      const j = await r.json();
+      if(!pane.isConnected||request!==configRequest)return;
+      if(!j||typeof j.model!=='string')throw Error('Invalid configuration');
+      cfg = { ...DEFAULTS, ...j };
+      if (Array.isArray(j.models) && j.models.length) {
+        const enabled = new Set(String(j.enabledModels || '').split(',').filter(Boolean));
+        MODELS = j.models.filter(m => !enabled.size || enabled.has(m));
+        if (inModel) {
+          inModel.replaceChildren(...MODELS.map(m => el('option', { value: m, text: modelLabel(m) })));
+          inPresence.replaceChildren(new Option('Auto (current model)', 'auto'), ...MODELS.map(m => new Option(modelLabel(m), m)));
         }
       }
-    } catch {}
-    fillForm();
+      fillForm();
+      for(const control of controls)control.disabled=false;
+      banner.remove();
+    } catch(e) {
+      if(!pane.isConnected||request!==configRequest)return;
+      banner.textContent='Could not load settings: '+e.message+' ';
+      banner.append(el('button',{type:'button',class:'zy-btn',text:'Retry',onclick:()=>{banner.remove();loadConfig()}}));
+      return;
+    }
     refreshProfiles();
     if (cfg.discordRpc === 'on' && !cfg.discordClientId) {
       setStatus('Discord RPC needs an Application ID from discord.com/developers.', 'err');
@@ -1152,6 +1168,7 @@ function organizeSettings(wrap, header) {
     });
 
     const saveBtn = el('button', { class: 'zy-btn zy-primary', type: 'button', text: 'Save', onclick: () => queueSave(false) });
+    saveBtn.dataset.zySave='';
 
     wrap.appendChild(header);
     wrap.appendChild(el('div', { class: 'flex flex-col gap-[var(--padding-panel)]' }, [
@@ -1467,8 +1484,7 @@ function organizeSettings(wrap, header) {
     if (ev.key !== 'Enter' || ev.shiftKey || ev.isComposing) return;
     const el = ev.target;
     if (!el) return;
-    const editable = el.tagName === 'TEXTAREA' || el.tagName === 'INPUT' || el.isContentEditable;
-    if (!editable) return;
+    if (!el.isContentEditable || !el.closest('.ProseMirror') || el.closest('dialog,#zylo-settings-pane')) return;
     const txt = editorText(el).trim();
     const m = txt.match(/^\/(rpc|jailbreak|bigtextmode|image)(\s|$)/i);
     if (!m) return;

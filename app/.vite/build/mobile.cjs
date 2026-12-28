@@ -178,6 +178,39 @@ function runTask({dir, folder, messages, signal, model, effort, review, progress
   });
 }
 
+// Track byte ranges, not base64 images. Do not consume a partially written final record.
+async function* records(file,start,end){
+  if(end<=start)return;
+  let parts=[],offset=start;
+  for await(const chunk of fs.createReadStream(file,{start,end:end-1})){
+    let pos=0,next;
+    while((next=chunk.indexOf(10,pos))!==-1){
+      const tail=chunk.subarray(pos,next);
+      const bytes=parts.length?Buffer.concat([...parts,tail]):tail;
+      yield {line:bytes.toString(),offset,length:bytes.length};
+      parts=[];offset+=bytes.length+1;pos=next+1;
+    }
+    if(pos<chunk.length)parts.push(chunk.subarray(pos));
+  }
+}
+async function readImage(location,key){
+  if(!location)fail('Image unavailable.',404);
+  const {file,offset,length}=location;
+  const handle=await fs.promises.open(file,'r');
+  try{
+    const buffer=Buffer.alloc(length);
+    const {bytesRead}=await handle.read(buffer,0,length,offset);
+    if(bytesRead===length){
+      const row=JSON.parse(buffer.toString());
+      for(const part of row.payload.content){
+        const data=part.image_url?.split(',',2)[1];
+        if(data&&hash(data)===key)return data;
+      }
+    }
+    fail('Image changed. Refresh the chat.',409);
+  }finally{await handle.close();}
+}
+
 // The desktop owns its rollouts. Read only user-visible events; keep mobile replies separate.
 function desktopHistory(dir){
   const sessions=path.join(dir,'sessions'),cache=new Map();
@@ -191,19 +224,24 @@ function desktopHistory(dir){
       }
     }catch{}
     async function visit(folder,depth){
-      const entries=await fs.promises.readdir(folder,{withFileTypes:true}).catch(()=>[]);
+      const entries=await fs.promises.readdir(folder,{withFileTypes:true}).catch(e=>{
+        if(e.code==='ENOENT')return [];
+        throw e;
+      });
       for(const entry of entries){
         const file=path.join(folder,entry.name);
         if(entry.isDirectory()&&depth<3&&/^\d{2,4}$/.test(entry.name)){await visit(file,depth+1);continue;}
         if(!entry.isFile()||!/^rollout-.*\.jsonl$/.test(entry.name))continue;
+        seen.add(file);
         try{
           const stat=await fs.promises.stat(file),prev=cache.get(file);
-          seen.add(file);
           if(prev?.mtime===stat.mtimeMs&&prev.size===stat.size){if(prev.chat)prev.chat.title=names.get(prev.chat.id)||prev.title;continue;}
-          let chat,meta=false,started=false;
-          const stream=fs.createReadStream(file,{encoding:'utf8'});
-          const lines=require('node:readline').createInterface({input:stream,crlfDelay:Infinity});
-          try{for await(const line of lines){
+          const append=prev?.chat&&stat.ino===prev.ino&&stat.size>prev.size;
+          let cursor=append?prev.cursor:0;
+          let chat=append?{...prev.chat,messages:prev.chat.messages.slice(),files:prev.chat.files.slice(),images:new Map(prev.chat.images)}:null;
+          let meta=!!chat,started=!!chat?.active;
+          for await(const {line,offset,length} of records(file,cursor,stat.size)){
+            cursor=offset+length+1;
             if(meta && !line.includes('event_msg') && !line.includes('input_image'))continue;
             let row;try{row=JSON.parse(line)}catch{continue;}
             const p=row.payload;if(!p)continue;
@@ -217,7 +255,7 @@ function desktopHistory(dir){
                 const match=/^data:image\/(png|jpeg|webp);base64,([a-zA-Z0-9+/=]+)$/.exec(part.image_url);
                 if(!match)continue;
                 const key=hash(match[2]);if(chat.images.has(key)||chat.files.length>=40)continue;
-                chat.images.set(key,match[2]);chat.files.push({key,name:`Image ${chat.files.length+1}.${match[1]}`,size:Buffer.byteLength(match[2],'base64'),embedded:true});
+                chat.images.set(key,{file,offset,length});chat.files.push({key,name:`Image ${chat.files.length+1}.${match[1]}`,size:Buffer.byteLength(match[2],'base64'),embedded:true});
               }
             }
             if(row.type!=='event_msg')continue;
@@ -230,11 +268,11 @@ function desktopHistory(dir){
             if(['user_message','agent_message'].includes(p.type)&&typeof p.message==='string'&&p.message.trim()){
               chat.messages.push({role:p.type==='user_message'?'user':'assistant',content:p.message,at:Date.parse(row.timestamp)||0});
             }
-          }}finally{lines.close();stream.destroy();}
+          }
           const title=chat?.messages.find(m=>m.role==='user')?.content.slice(0,75);
-          if(chat){chat.title=names.get(chat.id)||title||'Desktop chat';chat.active=started;}
-          cache.set(file,{mtime:stat.mtimeMs,size:stat.size,chat,title});
-        }catch{cache.delete(file);}
+          if(chat){chat.title=names.get(chat.id)||title||'Desktop chat';chat.active=started;chat.updated=Math.floor(stat.mtimeMs);}
+          cache.set(file,{mtime:stat.mtimeMs,size:stat.size,ino:stat.ino,cursor,chat,title});
+        }catch(e){if(e.code==='ENOENT')cache.delete(file);}
       }
     }
     await visit(sessions,0);
@@ -287,10 +325,13 @@ function createSync({ dir, answer, settings=()=>({}), hosts = addresses, listenP
     catch(e){fs.unlinkSync(filePath(file.key));throw e;}
     return {id:chat.id,file};
   }
-  function download({id,key},device){
+  async function download({id,key},device){
     const f=get(id,device).files?.find(item=>item.key===key);
     if(!f)fail('File no longer available.',404);
-    return {name:f.name,data:f.embedded?native.get(id).images.get(key):fs.readFileSync(filePath(f.key),'base64')};
+    return {name:f.name,data:f.embedded?await readImage(native.get(id)?.images.get(key),key):await fs.promises.readFile(filePath(f.key),'base64')};
+  }
+  function discardFile(key){
+    fs.promises.rm(filePath(key),{force:true,maxRetries:3}).catch(e=>console.warn('Shared attachment cleanup failed',e.code));
   }
   const save = (file, value) => {
     try {
@@ -315,9 +356,17 @@ function createSync({ dir, answer, settings=()=>({}), hosts = addresses, listenP
     }
   }
   function list(device) {
+    const summaries=[];
+    for(const id of new Set([...chats.keys(),...native.keys()])){
+      const source=native.get(id),local=chats.get(id),c=source||local;
+      if((!source&&local?.desktop)||(device&&c.owner&&c.owner!==device.id))continue;
+      const job=jobs.get(id);
+      summaries.push({id,title:c.title,project:c.project,desktop:c.desktop,updated:Math.max(c.updated,local?.updated||0),
+        fileCount:(source?.files.length||0)+(local?.files?.length||0),revision:(source?.messages.length||0)+(local?.messages.length||0),
+        working:pending.has(id),review:job?.reviews.values().next().value?.data.key,tools:job?.tools.length});
+    }
     return { name:account.name, theme, ...(device?preferences(settings):{}), project:device?.folder && path.basename(device.folder), grant:device?.grant,
-      chats:[...new Set([...chats.keys(),...native.keys()])].map(conversation).filter(c=>c&&(!device || !c.owner || c.owner===device.id)).map(({id,title,updated,messages,project,desktop,files}) =>
-      ({id,title,updated,project,desktop,fileCount:files?.length||0,revision:messages.length,working:pending.has(id),review:jobs.get(id)?.reviews.values().next().value?.data.key,tools:jobs.get(id)?.tools.length})).sort((a,b) => b.updated-a.updated) };
+      chats:summaries.sort((a,b)=>b.updated-a.updated) };
   }
   function get(key,device) {
     const c = conversation(key);
@@ -365,7 +414,7 @@ function createSync({ dir, answer, settings=()=>({}), hosts = addresses, listenP
   }
   async function send({id:key, text, revision, model, effort}) {
     if (typeof text !== 'string' || !text.trim() || text.length > 16000) fail('Enter 1–16,000 characters.');
-    if(key)await refreshHistory(true);
+    if(key&&(!chats.has(key)||chats.get(key).desktop))await refreshHistory(true);
     const c = key ? conversation(key) : {id:id(), title:text.trim().slice(0,75), messages:[]};
     if (c?.owner) fail('Continue this PC task from its paired phone.',403);
     if (!c || c.messages.length !== revision || pending.has(c.id)) fail('Chat changed. Refresh before sending.',409);
@@ -381,7 +430,7 @@ function createSync({ dir, answer, settings=()=>({}), hosts = addresses, listenP
       const local=chats.get(c.id)||{id:c.id,title:c.title,desktop:c.desktop,messages:[]};
       const next = {...local, messages:[...local.messages,user,{role:'assistant',content,at:Date.now()}], updated:Date.now()};
       put(next);
-      return conversation(c.id);
+      return conversation(c.id)??{...c,messages:[...c.messages,user,next.messages.at(-1)],updated:next.updated};
     } finally { pending.delete(c.id); }
   }
   function unpair(key) { cancelJobs(key); update({...account, devices:account.devices.filter(d => d.id !== key)}); }
@@ -495,7 +544,7 @@ function createSync({ dir, answer, settings=()=>({}), hosts = addresses, listenP
     if(action==='removeFile'){
       const c=chats.get(input.id),file=c?.files?.find(f=>f.key===input.key);
       if(!file||pending.has(c.id))fail('File unavailable or chat busy.');
-      put({...c,files:c.files.filter(f=>f!==file),updated:Date.now()});fs.unlinkSync(filePath(file.key));return;
+      put({...c,files:c.files.filter(f=>f!==file),updated:Date.now()});discardFile(file.key);return;
     }
     if(action==='theme'){
       const {base,pane,ink,accent,glow,mode}=input;
@@ -544,9 +593,11 @@ function createSync({ dir, answer, settings=()=>({}), hosts = addresses, listenP
       }
       case 'delete':
         if (!chats.has(input.id) || pending.has(input.id)) fail('Chat unavailable or busy.');
-        fs.unlinkSync(path.join(root,input.id+'.json'));
-        for(const f of chats.get(input.id).files||[])fs.rmSync(filePath(f.key),{force:true});
-        chats.delete(input.id); break;
+        fs.rmSync(path.join(root,input.id+'.json'),{force:true});
+        const files=chats.get(input.id).files||[];
+        chats.delete(input.id);
+        for(const f of files)discardFile(f.key);
+        break;
       default: fail('Invalid action.');
     }
     return status();

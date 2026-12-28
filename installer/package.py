@@ -25,6 +25,27 @@ def digest(data):
     return hashlib.sha256(data).hexdigest()
 
 
+# Bind only the two background queries that the upstream bundle runs without
+# checking login. Keep interactive cloud requests and provider traffic intact.
+CLOUD_QUERIES = {
+    'webview/assets/thread-context-inputs-B6tQCr7t.js': (b'try{return await bn.safeGet(`/wham/usage`)', b'null'),
+    'webview/assets/sidebar-project-group-signals-D2VtGUgM.js': (b'try{return(await xe.safeGet(`/wham/tasks/list`', b'[]'),
+}
+
+
+def guard_cloud(name, data):
+    if name not in CLOUD_QUERIES:
+        return data
+    query, fallback = CLOUD_QUERIES[name]
+    binding = b'import {hasCloudAccount as zxCloudAccount} from "./thread-startup.mjs";\n'
+    guarded = b'if(!await zxCloudAccount())return ' + fallback + b';' + query
+    if data.startswith(binding) and guarded in data:
+        return data
+    if data.count(query) != 1:
+        raise ValueError('Unsupported cloud query in '+name)
+    return binding + data.replace(query, guarded)
+
+
 def rebuild(raw):
     _, size, _, length = struct.unpack_from('<4I', raw)
     header = json.loads(raw[16:16+length])
@@ -49,12 +70,14 @@ def rebuild(raw):
             if 'files' in entry:
                 visit(entry['files'], name + '/')
             elif not entry.get('unpacked') and 'link' not in entry:
-                if name in changes:
-                    data = changes.pop(name)
+                if name not in changes:
+                    offset = start + int(entry['offset'])
+                if name in changes or name in CLOUD_QUERIES:
+                    data = changes.pop(name) if name in changes else raw[offset:offset+entry['size']]
+                    data = guard_cloud(name, data)
                     entry['integrity'] = dict(algorithm='SHA256', hash=digest(data), blockSize=block,
                         blocks=[digest(data[pos:pos+block]) for pos in range(0,len(data),block)])
                 else:
-                    offset = start + int(entry['offset'])
                     data = raw[offset:offset+entry['size']]
                 entry.update(size=len(data), offset=str(len(payload)))
                 payload.extend(data)

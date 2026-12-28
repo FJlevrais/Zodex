@@ -13,6 +13,32 @@ test('Windows shell environment normalizes Path and respects an explicit npm cac
     { PATH:'new', TEMP:'temp', NPM_CONFIG_CACHE:'custom' });
 });
 
+test('cloud queries wait for a ChatGPT account and refresh after an account change',async()=>{
+  const {hasCloudAccount}=await import('../app/webview/assets/thread-startup.mjs');
+  let notify,account=null,reads=0;
+  const manager={addAuthStatusCallback(fn){notify=fn},async getAccount(){reads++;return {account}}};
+  assert.deepEqual(await Promise.all([hasCloudAccount(manager),hasCloudAccount(manager)]),[false,false]);
+  assert.equal(reads,1);
+  account={type:'chatgpt'};notify();assert.equal(await hasCloudAccount(manager),true);
+  account={type:'apiKey'};notify();assert.equal(await hasCloudAccount(manager),false);
+});
+
+test('early turn is replayed in order and temporary generation reaches listeners only',async t=>{
+  const {deferReceiverEvent,flushReceiverEvents}=await import('../app/webview/assets/thread-startup.mjs');
+  const store={conversations:new Map(),pendingCollabThreadReads:new Set(),threadsById:new Map()};
+  const turns=[],events=[];
+  const manager={threadStore:store,onNotification:method=>turns.push(method),events:{emitNotification:e=>events.push(e.method)}};
+  const timeouts=[];
+  t.mock.method(global,'setTimeout',fn=>{timeouts.push(fn)});
+  for(const method of ['turn/started','item/started'])assert.equal(deferReceiverEvent(manager,method,{threadId:'real'}),true);
+  store.conversations.set('real',{});flushReceiverEvents(store,'real');
+  assert.deepEqual(turns,['turn/started','item/started']);
+  for(const method of ['turn/started','turn/completed'])deferReceiverEvent(manager,method,{threadId:'title'});
+  timeouts.forEach(fn=>fn());
+  assert.deepEqual(events,['turn/started','turn/completed']);
+  assert.equal(turns.length,2);
+});
+
 test('subagent turn notifications survive an empty rollout during startup', async () => {
   const { readReceiver, deferReceiverEvent, flushReceiverEvents } = await import('../app/webview/assets/thread-startup.mjs');
   const id = 'child', events = [], thread = {id};

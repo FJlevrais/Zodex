@@ -5,7 +5,7 @@ import os
 import struct
 import subprocess
 from pathlib import Path
-from package import EMBEDDED, MODULES, ROOT, SKY, digest, rebuild
+from package import CLOUD_QUERIES, EMBEDDED, MODULES, ROOT, SKY, digest, guard_cloud, rebuild
 
 
 def entries(data):
@@ -40,13 +40,15 @@ def main():
             raise SystemExit('Incompatible Skydive files. Use the full distribution.')
     updated = rebuild(original)
     read = entries(updated)
-    for name in MODULES:
-        if read(name) != EMBEDDED.get(name, ROOT / 'app' / name).read_bytes():
+    verified = set(MODULES).union(CLOUD_QUERIES)
+    for name in verified:
+        source = EMBEDDED.get(name, ROOT / 'app' / name).read_bytes() if name in MODULES else previous(name)
+        if read(name) != guard_cloud(name, source):
             raise SystemExit('Verification failed for ' + name)
     if original == updated:
         print('Already updated.')
         return
-    print('Verified', len(MODULES), 'modules. SHA-256:', digest(updated))
+    print('Verified', len(verified), 'modules. SHA-256:', digest(updated))
     if not args.apply:
         print('Check only. Close Zodex and run with --apply to install.')
         return
