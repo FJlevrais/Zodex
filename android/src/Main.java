@@ -12,7 +12,7 @@ import java.util.concurrent.*;
 import org.json.*;
 
 public final class Main extends Activity {
-    static final int BASE=0xff101416, PANEL=0xff1b2225, ACCENT=0xff71e3be, INK=0xfff5f8fa, MUTED=0xffa8b6bc;
+    static final int BASE=0xff181818, PANEL=0xff282828, ACCENT=0xfff3f3f3, INK=0xfff5f5f5, MUTED=0xffacacac;
     static final int FILL=-1, WRAP=-2;
     final Handler ui=new Handler(Looper.getMainLooper());
     final ExecutorService pool=Executors.newFixedThreadPool(3);
@@ -21,6 +21,9 @@ public final class Main extends Activity {
     ScrollView scroll;
     TextView status, title;
     EditText input;
+    TextView submit,projectButton;
+    String project="",grant="",taskGrant="";
+    boolean taskChat,working;
     JSONObject update;
     String chatId, snapshot="";
     boolean sending, polling, resumed, checking;
@@ -64,15 +67,7 @@ public final class Main extends Activity {
             v.setPadding(left+dp(20),top+dp(16),right+dp(20),bottom+dp(14));return w;
         });
         try{account=Connection.load(this);}catch(Exception e){notice("Please pair again.");}
-        String link=Intent.ACTION_VIEW.equals(getIntent().getAction())?getIntent().getDataString():null;
-        if(account!=null){
-            home();
-            if(link!=null && link.matches("zodex://pair/[a-z0-9.-]{7,253}/"+account.pin+"/[a-f0-9]{64}")){
-                new AlertDialog.Builder(this).setTitle("Reconnect to this PC?")
-                    .setMessage("Use the new pairing link from your desktop. Remove the previous device entry in Workspace → Sync after reconnecting.")
-                    .setNegativeButton("Cancel",null).setPositiveButton("Continue",(d,i)->pair(link)).show();
-            }else if(saved==null)desktop();
-        }else pair(link);
+        if(account!=null) home();else pair(Intent.ACTION_VIEW.equals(getIntent().getAction())?getIntent().getDataString():null);
         check(false);
     }
     void layout(String heading){
@@ -87,7 +82,6 @@ public final class Main extends Activity {
         root.addView(scroll,new LinearLayout.LayoutParams(FILL,0,1));
     }
     void pair(String link){
-        account=null;
         chatId=null;layout("Zodex");status.setText("DEVICE SETUP");
         add(feed,label("Continue on\nyour phone.",34,INK,true),30);
         add(feed,label("On your PC, open Workspace → Sync. For mobile data or another Wi-Fi, choose Internet and start sharing. Then choose Pair Android.",16,MUTED,false),18);
@@ -98,55 +92,84 @@ public final class Main extends Activity {
             if(sending)return;
             String value=invite.getText().toString();sending=true;status.setText("Connecting…");
             pool.execute(()->{
-                try{Connection c=Connection.pair(value);c.save(this);ui.post(()->{account=c;sending=false;getIntent().setData(null);home();desktop();});}
+                try{Connection c=Connection.pair(value);c.save(this);ui.post(()->{account=c;sending=false;getIntent().setData(null);home();});}
                 catch(Exception e){ui.post(()->{sending=false;error(e);});}
             });
         }),14);
         add(feed,label("Only pair with your own PC. Your provider key stays there.",13,MUTED,false),18);
     }
-    void desktop(){startActivity(new Intent(this,Desktop.class));}
     void home(){
-        chatId=null;layout("Chats");status.setText("Connecting to "+account.name+"…");
-        add(root,action("Open Zodex",true,this::desktop),10);
-        add(root,action("Window viewer",false,()->startActivity(new Intent(this,Live.class))),8);
-        add(root,action("＋  New synced chat",false,()->open("","New chat")),10);refresh();
+        working=false;taskChat=false;chatId=null;layout("Zodex");status.setText("Connecting to "+account.name+"…");
+        projectButton=action("＋  New PC task",true,()->{
+            if(grant.isEmpty()){
+                new AlertDialog.Builder(this).setTitle("Choose a project on your PC")
+                  .setMessage("In Workspace → Sync, select Choose project beside this phone. Pick a folder and confirm Allow tasks. Return here and tap Refresh.")
+                  .setNegativeButton("Close",null).setPositiveButton("Refresh",(d,i)->refresh()).show();
+            }else open("","New task",grant);
+        });
+        add(root,projectButton,10);
+        add(root,action("＋  Text chat",false,()->open("","New chat","")),8);refresh();
     }
-    void open(String id,String name){
-        chatId=id;layout(name);status.setText(account.name+"  ·  Synced text chat");
-        LinearLayout compose=row();input=field("Message Zodex");flex(compose,input);compose.addView(new Space(this),dp(8),1);
-        compose.addView(action("Send",true,this::send));add(root,compose,10);
+    void open(String id,String name,String access){
+        taskGrant=access;taskChat=!access.isEmpty();working=false;
+        chatId=id;layout(name);status.setText(taskChat?"PC  /  "+project:account.name+"  ·  Text only");
+        LinearLayout compose=row();compose.setBackground(bg(PANEL,24));compose.setPadding(dp(2),dp(6),dp(6),dp(6));
+        input=field(taskChat?"Ask Zodex to do something…":"Message Zodex");flex(compose,input);
+        submit=action("↑",true,()->{if(working && taskChat)stopTask();else send();});submit.setTextSize(20);submit.setContentDescription("Send");
+        compose.addView(submit,dp(48),dp(48));add(root,compose,10);
         if(id.isEmpty()){
-            add(feed,label("What’s on your mind?",26,INK,true),36);
-            add(feed,label("Your reply will appear here and in Workspace → Sync on your desktop.",15,MUTED,false),12);
+            add(feed,label(taskChat?"What should we work on?":"What’s on your mind?",26,INK,true),36);
+            add(feed,label(taskChat?"Tasks run in the background on your PC in "+project+". You can leave this chat while Zodex works.":"Text only. Use New PC task to edit files or run commands.",15,MUTED,false),12);
         }else refresh();
     }
+    void stopTask(){
+        if(sending || !working || !taskChat)return;
+        Connection c=account;String id=chatId;int current=page;
+        pool.execute(()->{
+            try{c.post("stop",new JSONObject().put("id",id));ui.post(()->{if(current==page)refresh();});}
+            catch(Exception e){ui.post(()->{if(current==page)error(e);});}
+        });
+    }
     void render(JSONObject result) throws Exception {
-        status.setText(account.name+"  ·  "+(result.optBoolean("working")?"Replying…":"Connected"));
+        working=result.optBoolean("working");
+        if(chatId==null){
+            project=result.optString("project","");grant=result.optString("grant","");
+            status.setText(account.name+"  ·  "+(grant.isEmpty()?"Connected":"PC  /  "+project));
+            projectButton.setText(grant.isEmpty()?"Set up PC tasks":"＋  New PC task");
+        }else{
+            String context=taskChat?"PC  /  "+result.optString("project",project):"Text only";
+            status.setText(context+(working?"  ·  Working…":result.optBoolean("interrupted")?"  ·  Interrupted — check the project":""));
+            submit.setText(working && taskChat?"■":"↑");submit.setContentDescription(working && taskChat?"Stop task":"Send");
+        }
         if(result.toString().equals(snapshot))return;
         snapshot=result.toString();feed.removeAllViews();
         if(chatId==null){
             JSONArray list=result.getJSONArray("chats");
             if(list.length()==0){
-                add(feed,label("Your shared space",25,INK,true),36);
-                add(feed,label("Start a chat below, or copy a desktop conversation from Workspace → Sync.",16,MUTED,false),12);
+                add(feed,label("What should we work on?",26,INK,true),36);
+                add(feed,label(grant.isEmpty()?"Choose a project in Workspace → Sync on your PC to let Zodex work on files.":"Send a task to "+project+". Your PC runs it in the background.",16,MUTED,false),12);
             }
+            else add(feed,label("Recent",14,MUTED,true),16);
             for(int i=0;i<list.length();i++){
                 JSONObject item=list.getJSONObject(i);String id=item.getString("id"), name=item.getString("title");
-                LinearLayout card=column();card.setBackground(bg(PANEL,18));card.setPadding(dp(16),dp(16),dp(16),dp(16));
+                LinearLayout card=column();card.setPadding(dp(4),dp(10),dp(4),dp(10));
                 TextView heading=label(name,17,INK,true);heading.setMaxLines(2);add(card,heading,0);
                 CharSequence date=android.text.format.DateUtils.getRelativeTimeSpanString(item.getLong("updated"));
-                add(card,label(item.optBoolean("working")?"Replying…":item.getInt("revision")+" messages  ·  "+date,13,MUTED,false),8);
-                card.setOnClickListener(v->open(id,name));add(feed,card,12);
+                add(card,label(item.optString("project","Text chat")+"  ·  "+(item.optBoolean("working")?"Working…":date),13,MUTED,false),6);
+                card.setOnClickListener(v->open(id,name,item.has("project")?"existing":""));add(feed,card,4);
             }
         } else {
             title.setText(result.getString("title"));JSONArray list=result.getJSONArray("messages");revision=list.length();
+            if(taskChat)taskGrant=result.getString("grant");
             for(int i=0;i<revision;i++){
                 JSONObject item=list.getJSONObject(i);boolean mine=item.getString("role").equals("user");
-                add(feed,label(mine?"YOU":"ZODEX",12,mine?MUTED:ACCENT,true),20);
                 TextView text=label(item.getString("content"),16,INK,false);text.setTextIsSelectable(true);
-                if(mine){text.setPadding(dp(14),dp(12),dp(14),dp(12));text.setBackground(bg(PANEL,16));}
-                add(feed,text,8);
+                if(mine){
+                    text.setPadding(dp(14),dp(12),dp(14),dp(12));text.setBackground(bg(PANEL,18));
+                    LinearLayout bubble=row();bubble.setGravity(Gravity.END);bubble.setPadding(dp(34),0,0,0);bubble.addView(text,WRAP,WRAP);add(feed,bubble,20);
+                }else add(feed,text,20);
             }
+            if(working)add(feed,label(taskChat?"Working on your PC…":"Replying…",14,MUTED,false),18);
             scroll.post(()->scroll.fullScroll(View.FOCUS_DOWN));
         }
     }
@@ -162,11 +185,11 @@ public final class Main extends Activity {
     }
     void send(){
         String text=input.getText().toString().trim();
-        if(sending || text.isEmpty() || (!chatId.isEmpty() && revision==0))return;
+        if(sending || working || text.isEmpty() || (!chatId.isEmpty() && revision==0))return;
         sending=true;page++;input.setEnabled(false);status.setText("Waiting for Zodex…");
         pool.execute(()->{
             try{
-                JSONObject result=account.post("send",new JSONObject().put("text",text).put("id",chatId).put("revision",revision));
+                JSONObject result=account.post(taskChat?"task":"send",new JSONObject().put("text",text).put("id",chatId).put("revision",revision).put("grant",taskGrant));
                 ui.post(()->{sending=false;input.setEnabled(true);input.setText("");try{chatId=result.getString("id");render(result);}catch(Exception e){error(e);}});
             }catch(Exception e){ui.post(()->{sending=false;input.setEnabled(true);error(e);notice(String.valueOf(e.getMessage()));});}
         });
@@ -200,7 +223,7 @@ public final class Main extends Activity {
             notice("Preparing update…");pool.execute(()->{try{Updates.install(this,update);}catch(Exception e){ui.post(()->notice(e.getMessage()));}});
         }).show();
     }
-    final Runnable timer=new Runnable(){public void run(){if(resumed){refresh();ui.postDelayed(this,4500);}}};
+    final Runnable timer=new Runnable(){public void run(){if(resumed){refresh();ui.postDelayed(this,working?1800:4500);}}};
     @Override protected void onResume(){super.onResume();resumed=true;ui.post(timer);}
     @Override protected void onPause(){resumed=false;ui.removeCallbacks(timer);super.onPause();}
     @Override protected void onDestroy(){pool.shutdownNow();super.onDestroy();}

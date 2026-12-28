@@ -18,7 +18,7 @@ MODULES = list(EMBEDDED) + ['webview/index.html'] + ['.vite/build/' + name for n
     '''commands.js composer-CQBq_Awk.js dropdown-Cq1gji_m.js flower.svg local-remote-selection-DRnEOc8g.js
     model-and-reasoning-dropdown-Dck20oeZ.js model-list-filter-BOpqDcyc.js picker.css picker.js
     thread-app-shell-chrome-Cuq8EJLE.js thread-context-inputs-B6tQCr7t.js
-    zylo-settings.js zodex-release.js metrics.mjs workspace.mjs workspace.css thread-startup.mjs qrcode.mjs mobile-ui.mjs'''.split()]
+    zylo-settings.js zodex-release.js metrics.mjs workspace.mjs workspace.css thread-startup.mjs qrcode.mjs'''.split()]
 
 
 def digest(data):
@@ -32,6 +32,7 @@ def rebuild(raw):
     assets = header['files']['webview']['files']['assets']['files']
     header['files']['.vite']['files']['build']['files'].setdefault('workspace.cjs', {})
     assets.pop('zodex-settings.js', None)
+    assets.pop('mobile-ui.mjs', None)
     changes = {}
     for name in MODULES:
         changes[name] = EMBEDDED.get(name, ROOT / 'app' / name).read_bytes()

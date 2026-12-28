@@ -203,16 +203,12 @@ function taskbar(nativeImage) {
   };
 }
 
-function register({ ipcMain, dialog, app, BrowserWindow, nativeImage, powerMonitor }, sky, settings) {
+function register({ ipcMain, dialog, app, BrowserWindow, nativeImage }, sky, settings) {
   let sync;
   app.once('will-quit',()=>sync?.stop());
   const ready = app.whenReady().then(async () => {
     const { createSync, reply } = require('./mobile.cjs');
-    sync = createSync({dir:process.env.CODEX_HOME, answer:messages => reply(settings,messages),
-      approveLive:(win,device)=>confirm(win,'Allow this phone to control Zodex?',
-        `${device.name} · paired ${new Date(device.created).toLocaleString()}\n\nThis phone can see this window, read private chats, change settings, approve tasks and run tools on this PC. Access ends after 8 hours, on PC lock, or when you stop it in Sync.`, 'Allow live access')});
-    powerMonitor.on('lock-screen',sync.endLive);
-    powerMonitor.on('suspend',sync.endLive);
+    sync = createSync({dir:process.env.CODEX_HOME, answer:messages => reply(settings,messages)});
     await sync.ready;
   });
   ready.catch(err => console.error('Mobile sync unavailable', err));
@@ -220,7 +216,18 @@ function register({ ipcMain, dialog, app, BrowserWindow, nativeImage, powerMonit
     const frame = event.senderFrame;
     if (!frame || frame !== event.sender.mainFrame || !frame.url.startsWith('app://-/')) throw Error('Invalid app window.');
     await ready;
-    return sync.local(action, input, BrowserWindow.fromWebContents(event.sender));
+    if(action==='project'){
+      const device=(await sync.local('status')).devices.find(d=>d.id===input?.id);
+      if(!device)throw Error('Pair this phone first.');
+      if(input.revoke)return sync.local('project',{id:device.id});
+      const win=BrowserWindow.fromWebContents(event.sender);
+      const selection=await dialog.showOpenDialog(win,{title:'Choose a project for phone AI tasks',properties:['openDirectory']});
+      if(selection.canceled)return;
+      const folder=selection.filePaths[0];
+      if(!await confirm(win,`Allow AI tasks from ${device.name}?`,`${folder}\n\nThis phone can ask the background AI to edit project files and run commands using your PC provider. Approval lasts until revoked in Sync.`, 'Allow tasks'))return;
+      return sync.local('project',{id:device.id,folder});
+    }
+    return sync.local(action, input);
   });
   const spinner = globalThis.zodexSpinner = taskbar(nativeImage);
   const working = new WeakSet();

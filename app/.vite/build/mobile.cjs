@@ -4,7 +4,6 @@ const path = require('node:path');
 const os = require('node:os');
 const https = require('node:https');
 const crypto = require('node:crypto');
-const gzip = require('node:util').promisify(require('node:zlib').gzip);
 const { spawn } = require('node:child_process');
 const exec = require('node:util').promisify(require('node:child_process').execFile);
 const id = () => crypto.randomUUID();
@@ -83,117 +82,48 @@ async function reply(settings, messages) {
   return text;
 }
 
-// One explicitly approved Zodex window, never a Windows screen or global input.
-function liveWindow(win) {
-  const wc=win.webContents;
-  const valid=()=>!win.isDestroyed() && !wc.isDestroyed() && wc.getURL().startsWith('app://-/');
-  let capturing=false, last=0;
-  const fonts=new Map();
-  return async (body, authorized)=>{
-    if (!valid() || !win.isVisible() || win.isMinimized()) fail('Open the approved Zodex window on your PC.',409);
-    const [width,height]=win.getContentSize();
-    if(body.type==='layout') {
-      if (capturing) fail('Layout busy.',429);
-      capturing=true; last=Date.now();
-      try {
-        const view=await wc.executeJavaScript('window.zodexPhoneLayout()');
-        if(!valid() || !view?.body)fail('Open the main Zodex window.',409);
-        const css=hash(view.css);
-        if(css===body.css)delete view.css;
-        else view.css=view.css.replace(/url\(["']?(?:[^)"']*\/)?(KaTeX_[\w-]+\.woff2)["']?\)/g,(url,file)=>{
-          if(!fonts.has(file)){
-            const asset=path.join(__dirname,'../../webview/assets',file);
-            fonts.set(file,fs.existsSync(asset)?`url(data:font/woff2;base64,${fs.readFileSync(asset).toString('base64')})`:url);
-          }
-          return fonts.get(file);
-        });
-        const data=JSON.stringify(view), digest=hash(data);
-        if(data.length>8000000)fail('This view is too large. Use window view.',413);
-        if(digest===body.digest)return {css,digest};
-        const packed=await gzip(data,{level:3});
-        if(packed.length>2800000)fail('This view is too large. Use window view.',413);
-        return {css,digest,layout:packed.toString('base64')};
-      } finally {capturing=false;}
-    }
-    if(['activate','edit','context','wheel','choose'].includes(body.type)) {
-      const editing=body.type==='edit';
-      if(!Number.isSafeInteger(body.target) || body.target<1)fail('Invalid control.');
-      if(editing && (typeof body.text!=='string' || body.text.length>16000))fail('Invalid text.');
-      if(!win.isFocused())win.focus();
-      if(!win.isFocused())fail('Finish the PC dialog first.',409);
-      const option=body.type==='choose'?body.option:null;
-      if(option!==null && (!Number.isSafeInteger(option) || option<0))fail('Invalid selection.');
-      const point=await wc.executeJavaScript(`window.zodexPhoneLayout(${body.target},${editing},${option})`);
-      if(!authorized() || !valid() || !win.isFocused() || !point)fail('Control changed. Refresh and try again.',409);
-      if(option!==null)return {};
-      if(editing){
-        if(body.text)await wc.insertText(body.text);else wc.delete();
-        return {};
-      }
-      const ratio=width/point.viewport;
-      body={type:body.type==='context'?'right':body.type==='wheel'?'scroll':'tap',delta:body.delta,
-        width,height,x:Math.floor(point.x*ratio),y:Math.floor(point.y*ratio)};
-    }
-    if (body.type==='frame') {
-      if (capturing || Date.now()-last<100) fail('Frame busy.',429);
-      capturing=true; last=Date.now();
-      try {
-        let image=await wc.capturePage();
-        if (!valid() || image.isEmpty()) fail('Zodex window unavailable.',409);
-        const size=image.getSize();
-        if (Math.max(size.width,size.height)>1920) image=image.resize(size.width>size.height?{width:1920}:{height:1920});
-        const bytes=image.toJPEG(82), digest=hash(bytes);
-        if (bytes.length>2800000) fail('Reduce the Zodex window size.',413);
-        return {width,height,digest,...(digest!==body.digest && {image:bytes.toString('base64')})};
-      } finally { capturing=false; }
-    }
-    if (width!==body.width || height!==body.height) fail('Window resized. Try again.',409);
-    if (!win.isFocused()) win.focus();
-    if (!valid() || !win.isFocused()) fail('Focus Zodex or finish the PC dialog first.',409);
-    const emit=event=>wc.sendInputEvent(event);
-    if (body.type==='text') {
-      if (typeof body.text!=='string' || !body.text.length || body.text.length>16000) fail('Invalid text.');
-      await wc.insertText(body.text);
-    } else if (body.type==='key') {
-      if (!['Return','Escape','Backspace','Tab','Up','Down','Left','Right','Delete','Home','End'].includes(body.key)) fail('Unsupported key.');
-      emit({type:'keyDown',keyCode:body.key});
-      if (body.key==='Return') emit({type:'char',keyCode:'\r'});
-      emit({type:'keyUp',keyCode:body.key});
-    } else {
-      const {x,y}=body;
-      if (![x,y].every(Number.isInteger) || x<0 || y<0 || x>=width || y>=height) fail('Outside window.');
-      if (body.type==='scroll' && Number.isInteger(body.delta) && Math.abs(body.delta)<=2000) {
-        emit({type:'mouseWheel',x,y,deltaX:0,deltaY:body.delta,canScroll:true});
-      } else if (['tap','right','double'].includes(body.type)) {
-        const button=body.type==='right'?'right':'left';
-        emit({type:'mouseMove',x,y});
-        for(let clickCount=1;clickCount<=(body.type==='double'?2:1);clickCount++) {
-          emit({type:'mouseDown',x,y,button,clickCount});
-          emit({type:'mouseUp',x,y,button,clickCount});
-        }
-      } else fail('Unsupported gesture.');
-    }
-    return {};
-  };
+// Run a separate, ephemeral CLI turn. Never use the visible Electron window.
+function runTask({dir, folder, messages, signal, executable=path.join(process.resourcesPath,'codex.exe')}) {
+  const args=['exec','--ephemeral','--json','--skip-git-repo-check','--sandbox','workspace-write',
+    '-c','approval_policy=on-request','-c','approvals_reviewer=user','-C',folder,'-'];
+  const prompt=['You are handling a phone request in the selected PC project. Use project files and command-line tools only. Do not control desktop windows, keyboard, mouse or UI. If approval is unavailable, explain the blocker.',
+    'Previous messages for context (JSON):',JSON.stringify(messages.slice(-17,-1)).slice(-64000),
+    'Current request:',messages.at(-1).content].join('\n');
+  return new Promise((resolve,reject)=>{
+    const child=spawn(executable,args,{cwd:folder,env:{...process.env,CODEX_HOME:dir},windowsHide:true,
+      signal,timeout:15*60*1000,stdio:['pipe','pipe','ignore']});
+    let reply='', complete=false;
+    const lines=require('node:readline').createInterface({input:child.stdout});
+    lines.on('line',line=>{
+      let event;try{event=JSON.parse(line);}catch{return;}
+      if(event.type==='item.completed' && event.item?.type==='agent_message')reply=event.item.text;
+      if(event.type==='turn.completed')complete=true;
+    });
+    child.stdin.on('error',()=>{});
+    child.once('error',reject);
+    child.once('close',code=>{
+      if(code===0 && complete && reply?.trim())resolve(reply.slice(0,64000));
+      else reject(Error('Task failed'));
+    });
+    child.stdin.end(prompt);
+  });
 }
 
-function createSync({ dir, answer, hosts = addresses, listenPort = port, funnel = openFunnel, approveLive }) {
+function createSync({ dir, answer, hosts = addresses, listenPort = port, funnel = openFunnel, task = runTask }) {
   const root = path.join(dir, 'mobile');
   const accountFile = path.join(root, 'account.json');
   let account, server, invite, tunnel, startupError = '', starting;
   const pending = new Set();
+  const jobs=new Map();
   const chats = new Map();
-  let live, approving=false, epoch=0;
-  function endLive() {
-    epoch++;
-    if (!live) return;
-    clearTimeout(live.timeout);
-    live.cleanup(); live=null;
-  }
   const save = (file, value) => {
-    fs.mkdirSync(root, {recursive:true});
-    fs.writeFileSync(file + '.next', JSON.stringify(value), {mode:0o600});
-    fs.renameSync(file + '.next', file);
+    try {
+      fs.mkdirSync(root, {recursive:true});
+      fs.writeFileSync(file + '.next', JSON.stringify(value), {mode:0o600});
+      fs.renameSync(file + '.next', file);
+    } catch(e) {
+      fail(e.code==='ENOSPC'?'PC disk full. Free space and retry.':'Cannot save on PC. Check write access to the Zodex mobile folder.',500);
+    }
   };
   const update = next => { save(accountFile, next); account = next; };
   const put = c => {
@@ -208,18 +138,49 @@ function createSync({ dir, answer, hosts = addresses, listenPort = port, funnel 
       if (file === c.id + '.json') chats.set(c.id, c);
     }
   }
-  function list() {
-    return { name:account.name, chats:[...chats.values()].map(({id,title,updated,messages}) =>
-      ({id,title,updated,revision:messages.length,working:pending.has(id)})).sort((a,b) => b.updated-a.updated) };
+  function list(device) {
+    return { name:account.name, project:device?.folder && path.basename(device.folder), grant:device?.grant,
+      chats:[...chats.values()].filter(c=>!device || !c.owner || c.owner===device.id).map(({id,title,updated,messages,project}) =>
+      ({id,title,updated,project,revision:messages.length,working:pending.has(id)})).sort((a,b) => b.updated-a.updated) };
   }
-  function get(key) {
+  function get(key,device) {
     const c = chats.get(key);
-    if (!c) fail('Chat not found.', 404);
-    return {...c, working:pending.has(key)};
+    if (!c || (device && c.owner && c.owner!==device.id)) fail('Chat not found.', 404);
+    return {...c, working:pending.has(key),interrupted:!!c.owner && !pending.has(key) && c.messages.at(-1)?.role==='user'};
+  }
+  function cancelJobs(deviceId) {
+    for(const job of jobs.values())if(!deviceId || job.device===deviceId)job.controller.abort();
+  }
+  function startTask(device,{id:key,text,revision,grant}) {
+    if(!device.folder || !device.grant || grant!==device.grant)fail('Choose a project for this phone in Workspace → Sync, then refresh.',403);
+    if(!fs.statSync(device.folder,{throwIfNoEntry:false})?.isDirectory())fail('Project unavailable. Choose a folder again on the PC.',409);
+    if(typeof text!=='string' || !text.trim() || text.length>16000)fail('Enter 1–16,000 characters.');
+    const c=key?chats.get(key):{id:id(),owner:device.id,grant,project:path.basename(device.folder),title:text.trim().slice(0,75),messages:[]};
+    if(!c || c.owner!==device.id || c.grant!==grant)fail('Project changed. Start a new PC task.',409);
+    if(c.messages.length!==revision)fail('Chat changed. Refresh before sending.',409);
+    if(jobs.size || pending.has(c.id))fail('Wait for the current PC task to finish.',429);
+    const turn={...c,messages:[...c.messages,{role:'user',content:text.trim()}],updated:Date.now()};
+    if(JSON.stringify(turn).length>600000)fail('Start a new PC task. This conversation is full.');
+    put(turn);
+    const controller=new AbortController();
+    jobs.set(c.id,{device:device.id,controller});pending.add(c.id);
+    void (async()=>{
+      let content;
+      try {
+        content=await task({dir,folder:device.folder,messages:turn.messages,signal:controller.signal});
+      }catch{
+        content=controller.signal.aborted?'PC task stopped. Check any changes already made.':'PC task did not finish. Check the project, desktop provider and sandbox settings before retrying.';
+      }
+      try {put({...turn,messages:[...turn.messages,{role:'assistant',content}],updated:Date.now()});}
+      catch(e){startupError=e.message;}
+      finally{jobs.delete(c.id);pending.delete(c.id);}
+    })();
+    return get(c.id,device);
   }
   async function send({id:key, text, revision}) {
     if (typeof text !== 'string' || !text.trim() || text.length > 16000) fail('Enter 1–16,000 characters.');
     const c = key ? chats.get(key) : {id:id(), title:text.trim().slice(0,75), messages:[]};
+    if (c?.owner) fail('Continue this PC task from its paired phone.',403);
     if (!c || c.messages.length !== revision || pending.has(c.id)) fail('Chat changed. Refresh before sending.',409);
     if (pending.size >= 3) fail('Wait for another reply to finish.',429);
     pending.add(c.id);
@@ -233,10 +194,7 @@ function createSync({ dir, answer, hosts = addresses, listenPort = port, funnel 
       return next;
     } finally { pending.delete(c.id); }
   }
-  function unpair(key) {
-    if (live?.device===key) endLive();
-    update({...account, devices:account.devices.filter(d => d.id !== key)});
-  }
+  function unpair(key) { cancelJobs(key); update({...account, devices:account.devices.filter(d => d.id !== key)}); }
   async function dispatch(url, body, auth) {
     if (url === '/pair') {
       if (!invite || invite.expires < Date.now() || body.code !== invite.code) fail('Invalid or expired invitation.',403);
@@ -248,17 +206,15 @@ function createSync({ dir, answer, hosts = addresses, listenPort = port, funnel 
     }
     const device = /^Bearer [a-f0-9]{64}$/.test(auth) && account.devices.find(d => d.hash === hash(auth.slice(7)));
     if (!device) fail('Pair this device again.',401);
-    if (url==='/live') {
-      const grant=live;
-      if (!grant || grant.device!==device.id || (body.session!==grant.session && !(['frame','layout'].includes(body.type) && !body.session)))
-        fail('On your PC, choose Workspace → Sync → Allow live for this phone.',403);
-      if (body.type==='end') { endLive(); return {}; }
-      const result=await grant.handle(body,()=>live===grant);
-      if (grant!==live) fail('Live access ended.',403);
-      return {...result,session:grant.session};
+    if (url === '/live') fail('Window control was retired. Update Zodex Android to 1.4 or newer.',410);
+    if (url === '/list') return list(device);
+    if (url === '/chat') return get(body.id,device);
+    if (url === '/task') return startTask(device,body);
+    if (url === '/stop') {
+      const job=jobs.get(body.id);
+      if(job?.device!==device.id)fail('No active PC task.',409);
+      job.controller.abort();return {};
     }
-    if (url === '/list') return list();
-    if (url === '/chat') return get(body.id);
     if (url === '/send') return send(body);
     if (url === '/logout') { unpair(device.id); return {}; }
     fail('Unknown operation.',404);
@@ -279,11 +235,11 @@ function createSync({ dir, answer, hosts = addresses, listenPort = port, funnel 
       res.end(JSON.stringify(await dispatch(req.url, body, req.headers.authorization || '')));
     } catch (err) {
       res.writeHead(err.status || 500);
-      res.end(JSON.stringify({error:err.status ? err.message : 'Desktop storage error.'}));
+      res.end(JSON.stringify({error:err.status ? err.message : 'The PC could not complete this request. Check Zodex Sync.'}));
     }
   }
   function stop() {
-    endLive();
+    cancelJobs();
     starting?.abort();
     invite = null;
     tunnel?.close(); tunnel=null;
@@ -319,26 +275,16 @@ function createSync({ dir, answer, hosts = addresses, listenPort = port, funnel 
     const labels = {};
     for (const [label,addrs] of Object.entries(os.networkInterfaces())) for (const addr of addrs) labels[addr.address]=label;
     return {name:account?.name, canPublish:fs.existsSync(funnelExe), hosts:hosts().map(ip=>({ip,label:labels[ip] || ip})), host:account?.host, online:!!server?.listening, error:startupError,
-      live:live?.device, devices:account?.devices.map(({id,name,created}) => ({id,name,created})) || [], ...account && list()};
+      devices:account?.devices.map(({id,name,created,folder}) => ({id,name,created,folder})) || [], ...account && list()};
   }
-  async function local(action, input = {}, win) {
+  async function local(action, input = {}) {
     switch (action) {
       case 'status': return status();
-      case 'liveStatus': return !!live;
-      case 'endLive': endLive(); break;
-      case 'allowLive': {
-        const device=account?.devices.find(d=>d.id===input.id), current=server, requested=epoch;
-        if (!device || !current || !win || !approveLive || live || approving) fail('Choose a paired device while sharing.');
-        approving=true;
-        try {
-          if (!await approveLive(win,device)) break;
-          if (requested!==epoch || server!==current || !account.devices.includes(device) || win.isDestroyed()) fail('Sharing changed. Try again.');
-          invite=null;
-          const wc=win.webContents;
-          wc.once('destroyed',endLive); wc.once('will-navigate',endLive);
-          live={device:device.id,session:id(),handle:liveWindow(win),timeout:setTimeout(endLive,8*3600000).unref(),
-            cleanup:()=>{wc.off('destroyed',endLive);wc.off('will-navigate',endLive);}};
-        } finally { approving=false; }
+      case 'project': {
+        const folder=input.folder && fs.realpathSync(input.folder);
+        if(folder && (!path.isAbsolute(folder) || !fs.statSync(folder).isDirectory() || folder===path.parse(folder).root))fail('Select a project folder.');
+        cancelJobs(input.id);
+        update({...account,devices:account.devices.map(d=>d.id===input.id?{...d,folder,grant:folder?id():undefined}:d)});
         break;
       }
       case 'enable': {
@@ -357,7 +303,6 @@ function createSync({ dir, answer, hosts = addresses, listenPort = port, funnel 
       }
       case 'disable': stop(); if (account) update({...account,enabled:false}); startupError = ''; break;
       case 'invite': {
-        if (live) fail('End live access before pairing another phone.');
         if (!server) fail('Start sharing first.');
         invite = {code:secret(), expires:Date.now()+120000};
         return `zodex://pair/${tunnel?.hostname || account.host}/${account.pin}/${invite.code}`;
@@ -386,7 +331,7 @@ function createSync({ dir, answer, hosts = addresses, listenPort = port, funnel 
     catch(e) { if (!starting.signal.aborted) startupError=e.message; }
     finally { starting=null; }
   })();
-  return {local, ready, stop, endLive, busy:()=>pending.size > 0};
+  return {local, ready, stop, busy:()=>pending.size > 0};
 }
 
-module.exports = {createSync, reply, certificate};
+module.exports = {createSync, reply, certificate, runTask};

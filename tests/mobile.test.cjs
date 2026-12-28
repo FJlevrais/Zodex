@@ -9,8 +9,11 @@ const { createSync, reply } = require('../app/.vite/build/mobile.cjs');
 test('pair once, sync across devices, reject stale writes, persist and revoke', {skip:process.platform!=='win32'}, async t => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(),'zodex-sync-'));
   const host = '127.0.0.1', listenPort = 48127;
+  let running;
   const options = {dir,hosts:()=>[host],listenPort,
-    approveLive:async()=>false,
+    task:({folder,messages,signal})=>new Promise((resolve,reject)=>{
+      running={folder,messages,signal,resolve};signal.addEventListener('abort',()=>reject(Error('Stopped')));
+    }),
     answer:async messages=>'Reply to '+messages.at(-1).content};
   let sync=createSync(options);
   t.after(()=>{sync.stop();fs.rmSync(dir,{recursive:true,force:true});});
@@ -32,42 +35,35 @@ test('pair once, sync across devices, reject stale writes, persist and revoke', 
   assert.equal(first.status,200);
   assert.equal((await post('pair',{code})).status,403);
   const second=await post('pair',{code:(await sync.local('invite')).split('/').pop(),name:'B'});
-  const phone=(await sync.local('status')).devices[0];
-  const events=[];
-  const wc=Object.assign(new (require('node:events').EventEmitter)(),{
-    isDestroyed:()=>false,getURL:()=> 'app://-/index.html',sendInputEvent:e=>events.push(e),
-    capturePage:async()=>({isEmpty:()=>false,getSize:()=>({width:800,height:600}),toJPEG:()=>Buffer.from('test frame')})
-  });
-  const win={webContents:wc,isDestroyed:()=>false,isVisible:()=>true,isMinimized:()=>false,isFocused:()=>true,getContentSize:()=>[800,600]};
-  const frame={type:'frame'};
-  await sync.local('allowLive',phone,win);
-  assert.equal((await post('live',frame,first.token)).status,403);
-  options.approveLive=async()=>true;
-  sync.stop();sync=createSync(options);await sync.ready;
-  await sync.local('allowLive',phone,win);
-  await assert.rejects(sync.local('invite'),/End live/);
-  assert.equal((await post('live',frame,second.token)).status,403);
-  const view=await post('live',frame,first.token);
-  assert.equal(view.image,Buffer.from('test frame').toString('base64'));
-  assert.equal((await post('live',{...frame,digest:view.digest},first.token)).image,undefined);
-  const tap={type:'tap',session:view.session,width:800,height:600,x:10,y:11};
-  assert.equal((await post('live',{...tap,x:-1},first.token)).status,400);
-  assert.equal((await post('live',{...tap,width:799},first.token)).status,409);
-  assert.equal((await post('live',{...tap,type:'key',key:'F12'},first.token)).status,400);
-  assert.equal(events.length,0);
-  assert.equal((await post('live',tap,first.token)).status,200);
-  assert.deepEqual(events.map(e=>e.type),['mouseMove','mouseDown','mouseUp']);
-  sync.endLive();
-  assert.equal((await post('live',tap,first.token)).status,403);
-  await sync.local('allowLive',phone,win);
-  assert.equal((await post('live',tap,first.token)).status,403);
-  wc.emit('destroyed');
-  assert.equal((await post('live',frame,first.token)).status,403);
   const chat=await post('send',{text:'Hello',revision:0},first.token);
   assert.equal(chat.messages[1].content,'Reply to Hello');
   assert.equal((await post('list',{},second.token)).chats[0].id,chat.id);
   await sync.local('send',{id:chat.id,text:'Desktop',revision:2});
   assert.equal((await post('send',{id:chat.id,text:'Conflict',revision:2},second.token)).status,409);
+  const phone=(await sync.local('status')).devices[0];
+  assert.equal((await post('live',{type:'layout'},first.token)).status,410);
+  assert.equal((await post('task',{text:'Work',revision:0},first.token)).status,403);
+  await sync.local('project',{id:phone.id,folder:dir});
+  const {grant}=await post('list',{},first.token);
+  assert.ok(grant);
+  const request={text:'Work',revision:0,grant,folder:'C:\\'};
+  assert.equal((await post('task',request,second.token)).status,403);
+  const turn=await post('task',request,first.token);
+  assert.equal(turn.working,true);
+  assert.equal(running.folder,fs.realpathSync(dir));
+  assert.equal((await post('chat',{id:turn.id},second.token)).status,404);
+  assert.equal((await post('list',{},second.token)).chats.length,1);
+  assert.equal((await post('stop',{id:turn.id},second.token)).status,409);
+  running.resolve('Completed');
+  const done=await post('chat',{id:turn.id},first.token);
+  assert.equal(done.messages[1].content,'Completed');
+  assert.equal(done.working,false);
+  assert.equal((await post('task',{...request,id:turn.id},first.token)).status,409);
+  await post('task',{...request,id:turn.id,revision:2},first.token);
+  assert.equal(running.messages.length,3);
+  await sync.local('project',{id:phone.id});
+  assert.ok(running.signal.aborted);
+  assert.equal((await post('task',request,first.token)).status,403);
   sync.stop(); sync=createSync(options); await sync.ready;
   assert.equal((await post('chat',{id:chat.id},second.token)).messages[2].content,'Desktop');
   const state=await sync.local('status');

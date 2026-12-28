@@ -1,6 +1,5 @@
 import { agents, context, localDay, record } from './metrics.mjs';
 import qrcode from './qrcode.mjs';
-import { phoneLayout } from './mobile-ui.mjs';
 
 const desktop = window.zodexDesktop;
 const number = n => n.toLocaleString();
@@ -145,15 +144,12 @@ async function showSync() {
     },'primary'),button('Stop sharing',async()=>{ await mobile('disable'); await showSync(); }));
     const online = state.host==='internet' ? 'Internet sharing on · Android 1.1+ works over mobile data or any Wi-Fi. Keep the PC online.' : `Online at ${state.host} · Keep Zodex open on this network.`;
     body.replaceChildren(block(state.name || 'Your desktop account',state.online ? online : state.error || 'Choose a connection for your phone.'), controls,hint,
-      node('p','Paired phones can use Sync chats and your AI provider. Allow live separately to share this entire Zodex window, including private chats and PC tools.'));
+      node('p','Choose a project to allow background AI tasks for a phone. Phone navigation and typing stay separate from this window. Shared text chats remain available without project access.'));
     if (!state.name) return;
     for (const d of state.devices) {
-      const active=state.live===d.id;
-      const row=block(d.name,(active?'Live control · ':'Paired ')+new Date(d.created).toLocaleString());
-      if (state.online && (!state.live || active)) row.append(button(active?'End live':'Allow live',async()=>{
-        const next=await mobile(active?'endLive':'allowLive',{id:d.id});
-        if (next.live) panel.close(); else await showSync();
-      },'primary'));
+      const row=block(d.name,d.folder ? `PC tasks · ${d.folder}` : 'Paired '+new Date(d.created).toLocaleString(),
+        button(d.folder?'Change project':'Choose project',async()=>{await mobile('project',{id:d.id});await showSync();},'primary'));
+      if(d.folder)row.append(button('Revoke tasks',async()=>{await mobile('project',{id:d.id,revoke:true});await showSync();}));
       row.append(button('Remove',async()=>{await mobile('remove',{id:d.id});await showSync();}));
       body.append(row);
     }
@@ -169,7 +165,7 @@ async function showSync() {
       await mobile('copy',{title:thread.name || thread.preview,messages}); await showSync();
     }));
     body.append(actions);
-    for (const c of state.chats) body.append(block(c.title,c.working ? 'Replying…' : new Date(c.updated).toLocaleString(),button('Open',()=>syncChat(c.id)),button('Delete',async()=>{
+    for (const c of state.chats) body.append(block(c.title,(c.project?c.project+' · ':'')+(c.working ? 'Working…' : new Date(c.updated).toLocaleString()),button('Open',()=>syncChat(c.id)),button('Delete',async()=>{
       const confirm = button('Delete for all devices',async()=>{await mobile('delete',{id:c.id});await showSync();});
       stopSyncView(); body.replaceChildren(block(c.title,'This permanently deletes the synced copy.',button('Cancel',showSync),confirm));
     })));
@@ -192,7 +188,8 @@ async function syncChat(id) {
       if (generation === syncGeneration) { message.textContent=''; await syncChat(next.id); }
     } finally { input.disabled=false; }
   },'primary');
-  body.replaceChildren(block(chat.title || 'New synced chat','Text only · Shared with paired devices', button('Back',showSync)),log,input,send);
+  body.replaceChildren(block(chat.title || 'New synced chat',chat.project?`PC task · ${chat.project} · Continue on your phone`:'Text only · Shared with paired devices', button('Back',showSync)),log);
+  if(!chat.project)body.append(input,send);
   function draw() {
     log.replaceChildren(...chat.messages.map(m=>block(m.role==='user'?'You':'Zodex',m.content)));
     log.scrollTop=log.scrollHeight;
@@ -315,14 +312,6 @@ function showUpdates() {
 }
 
 const launcher = button('Workspace', () => openTab('Agents'));
-const liveStop = node('button','Phone control on · Stop');
-liveStop.style.cssText='position:fixed;right:12px;bottom:12px;z-index:2147483647;background:#972d32;color:white;padding:8px 14px;border-radius:18px;-webkit-app-region:no-drag;cursor:pointer';
-liveStop.onclick=async()=>{await mobile('endLive'); liveStop.remove();};
-async function liveIndicator() {
-  const live=await mobile('liveStatus');
-  if (live && !liveStop.isConnected) document.body.append(liveStop);
-  if (!live) liveStop.remove();
-}
 launcher.id = 'zx-launch';
 const meter = button('', () => openTab('Usage'));
 meter.id = 'zx-meter';
@@ -347,7 +336,5 @@ function tick() {
   if (panel.open && !busy && tab === 'Agents' && !body.contains(document.activeElement)) showAgents();
 }
 if (window === window.top && !document.documentElement.matches('.compact-window')) {
-  window.zodexPhoneLayout=phoneLayout;
   document.body.append(panel); tick(); setInterval(tick, 1000);
-  setInterval(liveIndicator,1500);
 }
