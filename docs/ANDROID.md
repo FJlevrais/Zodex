@@ -5,13 +5,13 @@ This companion supports text conversations with the model selected on your Windo
 ## Pair and sync
 
 1. Use the current Windows build with **Workspace → Sync**. For a compatible older fork installation, close the app and run `py installer/upgrade-local.py --apply` from this checkout.
-2. Install the signed APK from the `android-1` GitHub release. Android 9+ is required. Choose an account name in Sync, select the network shared by both devices and press **Create & share**. Wi-Fi is for the same local network. For remote access, use an existing private VPN such as Tailscale on both devices. Select that adapter on the desktop.
+2. Install the signed APK from the `android-2` release (Android 9+) or use **Menu → Check for updates**. In Sync, stop any existing sharing. Choose **Internet · No phone VPN** for mobile data or another Wi-Fi, or select a private adapter for local access. Enter an account name if prompted and press **Create & share** or **Start sharing**.
 3. Press **Pair Android** and scan the code with your phone camera or paste the link into the app. The private link is valid once for two minutes while the pairing screen stays open. Only use links from your own desktop. For each additional phone, generate a new code.
 4. Use **New synced chat** or **Copy current chat**. Copies include user and assistant text only, not the original thread's future changes. Sync chats refresh while open. Replies use the desktop provider, including the prior messages in the synced chat. A conflicting send is rejected; review the latest messages before resending. Delete synced chats from the PC.
 
 One local account belongs to your Windows Zodex profile. Its name is a display label, not a password. The PC stores shared messages as JSON in `%USERPROFILE%\.zodex\mobile`. The desktop key is protected by Windows DPAPI, device credentials by Android Keystore. The phone pins the desktop TLS certificate from the invitation. No provider key is sent to the phone. Every paired device can read all synced chats and request replies using your provider. Use **Remove** on desktop to revoke one device, or **Stop sharing** to turn off network access for all devices. Enabling sharing persists across restarts. If the network address changes, stop sharing, choose the new adapter, remove the old pairing and pair again.
 
-If the phone cannot connect, keep the PC awake with Zodex open, check that the devices can reach each other, and allow Zodex on the chosen trusted network if Windows prompts. The listener uses TCP 46327 on the selected private address only. Guest Wi-Fi sometimes isolates clients. No public port forwarding is needed.
+Keep the PC awake with Zodex open. Internet mode needs Tailscale running on the PC with Funnel allowed and port 8443 available. No phone VPN is required. The public endpoint forwards raw TCP to a loopback-only listener. TLS terminates at Zodex on the PC, not at the relay. The hostname is public; chats require a paired device token. Stopping sharing closes the foreground forwarder. Private mode uses TCP 46327 on the selected adapter. Guest Wi-Fi may isolate clients.
 
 ## Updates and signing
 

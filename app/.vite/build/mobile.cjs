@@ -4,11 +4,43 @@ const path = require('node:path');
 const os = require('node:os');
 const https = require('node:https');
 const crypto = require('node:crypto');
+const { spawn } = require('node:child_process');
 const exec = require('node:util').promisify(require('node:child_process').execFile);
 const id = () => crypto.randomUUID();
 const secret = () => crypto.randomBytes(32).toString('hex');
 const hash = value => crypto.createHash('sha256').update(value).digest('hex');
 const port = 46327;
+const funnelExe = path.join(process.env.ProgramFiles || 'C:\\Program Files','Tailscale','tailscale.exe');
+// Keep TLS end-to-end: forward raw TCP to this process's ephemeral loopback
+// socket. Never change the user's persistent Serve/Funnel configuration.
+function openFunnel(localPort, disconnected, signal) {
+  return new Promise((resolve,reject) => {
+    const child = spawn(funnelExe,['funnel','--tcp=8443',`tcp://127.0.0.1:${localPort}`],{windowsHide:true});
+    let output='', active=false, closed=false;
+    function close() {
+      closed=true; clearTimeout(timer);
+      signal.removeEventListener('abort',lost);
+      if (child.exitCode===null && !child.killed) child.kill();
+    }
+    function lost() {
+      if (closed) return;
+      close();
+      const message='Internet sharing stopped. Check Tailscale on the PC, Funnel access and port 8443, then start sharing again.';
+      if (active) disconnected(message); else reject(Error(message));
+    }
+    const timer=setTimeout(lost,15000);
+    signal.addEventListener('abort',lost,{once:true});
+    child.once('error',lost); child.once('exit',lost);
+    for (const stream of [child.stdout,child.stderr]) stream.on('data',chunk=>{
+      if (active || closed) return;
+      output=(output+chunk).slice(-8192);
+      const match=output.match(/tcp:\/\/([a-z0-9-]+(?:\.[a-z0-9-]+)+\.ts\.net):8443\b/i);
+      if (!match || !output.includes('Available on the internet') || !output.includes(`tcp://127.0.0.1:${localPort}`)) return;
+      clearTimeout(timer); active=true;
+      resolve({hostname:match[1].toLowerCase(),close});
+    });
+  });
+}
 const fail = (message, status = 400) => { throw Object.assign(Error(message), { status }); };
 function addresses() {
   return Object.values(os.networkInterfaces()).flat().filter(a => !a.internal && a.family === 'IPv4' &&
@@ -50,10 +82,10 @@ async function reply(settings, messages) {
   return text;
 }
 
-function createSync({ dir, answer, hosts = addresses, listenPort = port }) {
+function createSync({ dir, answer, hosts = addresses, listenPort = port, funnel = openFunnel }) {
   const root = path.join(dir, 'mobile');
   const accountFile = path.join(root, 'account.json');
-  let account, server, invite, startupError = '';
+  let account, server, invite, tunnel, startupError = '', starting;
   const pending = new Set();
   const chats = new Map();
   const save = (file, value) => {
@@ -137,44 +169,65 @@ function createSync({ dir, answer, hosts = addresses, listenPort = port }) {
     }
   }
   function stop() {
+    starting?.abort();
     invite = null;
+    tunnel?.close(); tunnel=null;
     server?.close(); server?.closeAllConnections(); server = null;
   }
-  async function start(host) {
-    if (!hosts().includes(host)) fail('Choose an available private network address.');
+  async function start(host, signal) {
+    const internet=host==='internet';
+    if (!internet && !hosts().includes(host)) fail('Choose an available network address.');
     if (!/^[A-Za-z0-9+/=]+$/.test(account.key)) fail('Invalid desktop key.');
     const raw = await windows(`[Convert]::ToBase64String([Security.Cryptography.ProtectedData]::Unprotect([Convert]::FromBase64String('${account.key}'),$null,'CurrentUser'))`);
     const key = `-----BEGIN PRIVATE KEY-----\n${raw}\n-----END PRIVATE KEY-----`;
-    const next = https.createServer({key,cert:account.cert, minVersion:'TLSv1.2', requestTimeout:15000, headersTimeout:10000}, request);
+    signal.throwIfAborted();
+    const next = https.createServer({key,cert:account.cert, minVersion:'TLSv1.2',
+      ciphers:'TLS_AES_256_GCM_SHA384:TLS_CHACHA20_POLY1305_SHA256:TLS_AES_128_GCM_SHA256:ECDHE-RSA-AES256-GCM-SHA384:ECDHE-RSA-AES128-GCM-SHA256',
+      handshakeTimeout:10000, requestTimeout:15000, headersTimeout:10000}, request);
     next.maxConnections = 24;
-    await new Promise((resolve,reject) => { next.once('error',reject); next.listen(listenPort, host, resolve); });
+    await new Promise((resolve,reject) => { next.once('error',reject); next.listen(internet ? 0 : listenPort, internet ? '127.0.0.1' : host, resolve); });
+    try {
+      signal.throwIfAborted();
+      if (internet) {
+        tunnel=await funnel(next.address().port,reason=>{
+          if (server===next) {stop(); startupError=reason;}
+        },signal);
+        signal.throwIfAborted();
+      }
+    } catch (e) {
+      tunnel?.close(); tunnel=null;
+      next.close(); next.closeAllConnections(); throw e;
+    }
     server = next; startupError = '';
   }
   function status() {
     const labels = {};
     for (const [label,addrs] of Object.entries(os.networkInterfaces())) for (const addr of addrs) labels[addr.address]=label;
-    return {name:account?.name, hosts:hosts().map(ip=>({ip,label:labels[ip] || ip})), host:account?.host, online:!!server?.listening, error:startupError,
+    return {name:account?.name, canPublish:fs.existsSync(funnelExe), hosts:hosts().map(ip=>({ip,label:labels[ip] || ip})), host:account?.host, online:!!server?.listening, error:startupError,
       devices:account?.devices.map(({id,name,created}) => ({id,name,created})) || [], ...account && list()};
   }
   async function local(action, input = {}) {
     switch (action) {
       case 'status': return status();
       case 'enable': {
-        if (!account) {
-          if (!input.name?.trim()) fail('Enter an account name.');
-          const {pin,cert,key} = await certificate();
-          update({key, pin, cert, name:input.name.trim().slice(0,48), devices:[]});
-        }
-        if (server) fail('Stop sharing before changing the address.');
-        await start(input.host);
-        try { update({...account,host:input.host,enabled:true}); } catch (e) { stop(); throw e; }
+        if (starting || server) fail('Stop sharing before changing the address.');
+        starting=new AbortController();
+        try {
+          if (!account) {
+            if (!input.name?.trim()) fail('Enter an account name.');
+            const {pin,cert,key} = await certificate();
+            update({key, pin, cert, name:input.name.trim().slice(0,48), devices:[]});
+          }
+          await start(input.host,starting.signal);
+          try { update({...account,host:input.host,enabled:true}); } catch (e) { stop(); throw e; }
+        } finally { starting=null; }
         break;
       }
-      case 'disable': update({...account,enabled:false}); stop(); startupError = ''; break;
+      case 'disable': stop(); if (account) update({...account,enabled:false}); startupError = ''; break;
       case 'invite': {
         if (!server) fail('Start sharing first.');
         invite = {code:secret(), expires:Date.now()+120000};
-        return `zodex://pair/${account.host}/${account.pin}/${invite.code}`;
+        return `zodex://pair/${tunnel?.hostname || account.host}/${account.pin}/${invite.code}`;
       }
       case 'cancel': invite = null; break;
       case 'remove': unpair(input.id); break;
@@ -193,7 +246,13 @@ function createSync({ dir, answer, hosts = addresses, listenPort = port }) {
     }
     return status();
   }
-  const ready = account?.enabled ? start(account.host).catch(e => { startupError = e.message; }) : Promise.resolve();
+  const ready = (async()=>{
+    if (!account?.enabled) return;
+    starting=new AbortController();
+    try { await start(account.host,starting.signal); }
+    catch(e) { if (!starting.signal.aborted) startupError=e.message; }
+    finally { starting=null; }
+  })();
   return {local, ready, stop, busy:()=>pending.size > 0};
 }
 

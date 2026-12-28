@@ -205,6 +205,7 @@ function taskbar(nativeImage) {
 
 function register({ ipcMain, dialog, app, BrowserWindow, nativeImage }, sky, settings) {
   let sync;
+  app.once('will-quit',()=>sync?.stop());
   const ready = app.whenReady().then(async () => {
     const { createSync, reply } = require('./mobile.cjs');
     sync = createSync({dir:process.env.CODEX_HOME, answer:messages => reply(settings,messages)});

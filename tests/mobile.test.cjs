@@ -48,6 +48,37 @@ test('pair once, sync across devices, reject stale writes, persist and revoke', 
   assert.equal((await sync.local('status')).online,false);
 });
 
+test('Internet sharing preserves identity, stops on relay loss and cancels startup', {skip:process.platform!=='win32'}, async t=>{
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'zodex-internet-'));
+  let lost, closed=0;
+  const options={dir,hosts:()=>[],funnel:async(port,onLost)=>{
+    assert.ok(port>0);
+    lost=onLost;
+    return {hostname:'pc.example.ts.net',close:()=>closed++};
+  }};
+  let sync=createSync(options);
+  t.after(()=>{sync.stop();fs.rmSync(dir,{recursive:true,force:true});});
+  await sync.local('enable',{host:'internet',name:'Test'});
+  const link=await sync.local('invite');
+  assert.match(link,/^zodex:\/\/pair\/pc\.example\.ts\.net\/[a-f0-9]{64}\/[a-f0-9]{64}$/);
+  lost('Relay stopped');
+  assert.equal(closed,1);
+  assert.equal((await sync.local('status')).error,'Relay stopped');
+  await assert.rejects(sync.local('invite'),/Start sharing/);
+  sync=createSync(options); await sync.ready;
+  const fresh=await sync.local('invite');
+  assert.equal(fresh.slice(0,-64),link.slice(0,-64));
+  assert.notEqual(fresh,link);
+  await sync.local('disable');
+  assert.equal(closed,2);
+  sync=createSync(options); await sync.ready;
+  assert.equal((await sync.local('status')).online,false);
+  const pending=sync.local('enable',{host:'internet'});
+  await sync.local('disable');
+  await assert.rejects(pending,{name:'AbortError'});
+  assert.equal((await sync.local('status')).online,false);
+});
+
 test('both provider formats return text and expose no tools', async t=>{
   const messages=[{role:'user',content:'Test'}];
   for (const wireApi of ['chat','responses']) {

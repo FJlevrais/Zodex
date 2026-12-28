@@ -50,7 +50,7 @@ public final class Main extends Activity {
     }
     void flex(LinearLayout l,View v){l.addView(v,new LinearLayout.LayoutParams(0,WRAP,1));}
     void notice(String s){Toast.makeText(this,s,Toast.LENGTH_LONG).show();}
-    void error(Exception e){status.setText(e instanceof java.net.SocketException || e instanceof java.net.SocketTimeoutException ? "Offline · Check Wi-Fi and desktop sharing" : String.valueOf(e.getMessage()));}
+    void error(Exception e){status.setText(e instanceof java.net.SocketException || e instanceof java.net.SocketTimeoutException ? "Offline · Check your connection and desktop sharing" : String.valueOf(e.getMessage()));}
 
     @Override public void onCreate(Bundle saved){
         super.onCreate(saved);
@@ -81,7 +81,7 @@ public final class Main extends Activity {
     void pair(String link){
         chatId=null;layout("Zodex");status.setText("DEVICE SETUP");
         add(feed,label("Continue on\nyour phone.",34,INK,true),30);
-        add(feed,label("On your PC, open Workspace → Sync. Create an account, then choose Pair Android. Keep both devices on the same Wi-Fi or private VPN.",16,MUTED,false),18);
+        add(feed,label("On your PC, open Workspace → Sync. For mobile data or another Wi-Fi, choose Internet and start sharing. Then choose Pair Android.",16,MUTED,false),18);
         add(feed,label("Scan the QR with your camera, or paste the private link here.",15,MUTED,false),14);
         EditText invite=field("zodex://pair/…");invite.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_URI|InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
         invite.setSingleLine(true);if(link!=null)invite.setText(link);add(feed,invite,24);

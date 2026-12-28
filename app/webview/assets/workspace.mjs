@@ -112,9 +112,13 @@ async function showSync() {
     if (tab !== 'Sync' || generation !== syncGeneration) return;
     const controls = node('div',null,'controls');
     const name = node('input'); name.placeholder = 'Account name'; name.maxLength = 48;
-    const host = node('select'); host.title = 'Private network address';
+    const host = node('select'); host.title = 'Connection type';
     const preferred = state.hosts.some(h=>h.ip===state.host) ? state.host : state.hosts.find(h=>/wi-?fi/i.test(h.label))?.ip;
     for (const {ip,label} of state.hosts) host.add(new Option(`${label} · ${ip}`,ip,false,ip === preferred));
+    if (state.canPublish) host.add(new Option('Internet · No phone VPN','internet',false,state.host==='internet'));
+    const hint = node('p');
+    host.onchange=()=>{hint.textContent=!state.online && host.value==='internet' ? 'Publishes only Zodex Sync through Tailscale Funnel on this PC. Anyone can reach the endpoint, but only paired devices can access chats. Keep Zodex and Tailscale running on the PC.' : '';};
+    host.onchange();
     if (!state.name) controls.append(name);
     if (!state.online) controls.append(host,button(state.name ? 'Start sharing' : 'Create & share', async () => {
       await mobile('enable',{name:name.value,host:host.value}); await showSync();
@@ -138,7 +142,8 @@ async function showSync() {
         }
       },2000);
     },'primary'),button('Stop sharing',async()=>{ await mobile('disable'); await showSync(); }));
-    body.replaceChildren(block(state.name || 'Your desktop account',state.online ? `Online at ${state.host} · Keep Zodex open on this network.` : state.error || (state.hosts.length ? 'Choose your Wi-Fi or private VPN address.' : 'Connect to Wi-Fi or a private VPN first.')), controls,
+    const online = state.host==='internet' ? 'Internet sharing on · Android 1.1+ works over mobile data or any Wi-Fi. Keep the PC online.' : `Online at ${state.host} · Keep Zodex open on this network.`;
+    body.replaceChildren(block(state.name || 'Your desktop account',state.online ? online : state.error || 'Choose a connection for your phone.'), controls,hint,
       node('p','Paired phones can read all Sync chats and use your desktop AI provider. No file tools or desktop control. Your regular chats stay private until copied.'));
     if (!state.name) return;
     for (const d of state.devices) body.append(block(d.name,'Paired '+new Date(d.created).toLocaleString(),button('Remove',async()=>{await mobile('remove',{id:d.id});await showSync();})));

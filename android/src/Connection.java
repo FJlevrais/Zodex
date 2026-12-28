@@ -19,6 +19,8 @@ import org.json.JSONObject;
 
 final class Connection {
     static final String KEY = "zodex-sync";
+    static final Pattern FUNNEL = Pattern.compile("[a-z0-9-]{1,63}(?:\\.[a-z0-9-]{1,63})+\\.ts\\.net");
+    static final Pattern LOCAL = Pattern.compile("127\\.0\\.0\\.1|(?:10\\.[0-9]{1,3}|192\\.168|172\\.(?:1[6-9]|2[0-9]|3[01])|100\\.(?:6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7]))(?:\\.[0-9]{1,3}){2}");
     final String host, pin, token, name;
     private final SSLSocketFactory sockets;
 
@@ -52,19 +54,20 @@ final class Connection {
         }
     }
     static Connection pair(String link) throws Exception {
-        Matcher m=Pattern.compile("zodex://pair/([0-9.]{7,15})/([a-f0-9]{64})/([a-f0-9]{64})").matcher(link.trim());
-        if(!m.matches() || !m.group(1).matches("127\\.0\\.0\\.1|(10\\.|192\\.168\\.|172\\.(1[6-9]|2[0-9]|3[01])\\.|100\\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\\.).+"))
+        Matcher m=Pattern.compile("zodex://pair/([a-z0-9.-]{7,253})/([a-f0-9]{64})/([a-f0-9]{64})").matcher(link.trim());
+        if(!m.matches() || !(LOCAL.matcher(m.group(1)).matches() || FUNNEL.matcher(m.group(1)).matches()))
             throw new IOException("Use a fresh link from Workspace → Sync.");
         Connection target=new Connection(m.group(1),m.group(2),"","");
         JSONObject data=target.post("pair",new JSONObject().put("code",m.group(3)).put("name",Build.MODEL));
         return new Connection(target.host,target.pin,data.getString("token"),data.getString("name"));
     }
     JSONObject post(String action,JSONObject data) throws Exception {
-        HttpsURLConnection c=(HttpsURLConnection)new URL("https://"+host+":46327/"+action).openConnection();
+        int port=FUNNEL.matcher(host).matches()?8443:46327;
+        HttpsURLConnection c=(HttpsURLConnection)new URL("https",host,port,"/"+action).openConnection();
         c.setSSLSocketFactory(sockets);
         // This desktop's certificate, pinned above, identifies it instead of a DNS name.
         c.setHostnameVerifier((hostname,session)->host.equals(hostname));
-        c.setConnectTimeout(6000); c.setReadTimeout(action.equals("send")?135000:10000);
+        c.setConnectTimeout(12000); c.setReadTimeout(action.equals("send")?135000:15000);
         c.setInstanceFollowRedirects(false); c.setUseCaches(false);
         c.setRequestMethod("POST"); c.setDoOutput(true);
         c.setRequestProperty("Content-Type","application/json");
