@@ -131,11 +131,10 @@ public final class Main extends Activity {
             }
             @JavascriptInterface public void settings(){ui.post(()->{if(web==view)menu();});}
             @JavascriptInterface public void closeApp(){ui.post(()->{if(web==view)moveTaskToBack(true);});}
-            @JavascriptInterface public void preview(String id){ui.post(()->{
-                if(web!=view||!resumed||site!=null||!id.matches("[a-f0-9-]{36}"))return;
-                getSystemService(android.view.inputmethod.InputMethodManager.class).hideSoftInputFromWindow(view.getWindowToken(),0);
-                site=new SiteBrowser(Main.this,c,id,null);root.addView(site);view.setVisibility(View.GONE);view.onPause();
-            });}
+            @JavascriptInterface public void preview(String id){ui.post(()->showPreview(view,id,0,false));}
+            @JavascriptInterface public void projectPreview(String id,int revision,boolean automatic){
+                ui.post(()->showPreview(view,id,revision,automatic));
+            }
             @JavascriptInterface public void browse(String url){ui.post(()->{if(web==view&&site==null)openWebsite(url);});}
             @JavascriptInterface public void pickFile(String id){ui.post(()->{
                 if(web!=view||fileChat!=null)return;fileChat=id;fileKey=null;
@@ -279,6 +278,24 @@ public final class Main extends Activity {
             if(words!=null && !words.isEmpty())deliver("dictated("+JSONObject.quote(words.get(0))+")");
         }
     }
+    void showPreview(WebView view,String id,int revision,boolean automatic){
+        if(web!=view||!id.matches("[a-f0-9-]{36}")||revision<0)return;
+        SharedPreferences prefs=getSharedPreferences(Connection.KEY,0);
+        String key="previewed:"+id;
+        boolean handled=automatic&&revision>0&&prefs.getInt(key,-1)>=revision;
+        if(!handled&&resumed&&site==null){
+            try{
+                getSystemService(android.view.inputmethod.InputMethodManager.class).hideSoftInputFromWindow(view.getWindowToken(),0);
+                site=new SiteBrowser(this,account,id,null);root.addView(site);
+                view.setVisibility(View.GONE);view.onPause();
+                if(revision>0)prefs.edit().putInt(key,revision).apply();
+                handled=true;
+            }catch(RuntimeException failure){
+                closeSite();notice("Could not open the browser. Tap Preview site to retry.");
+            }
+        }
+        if(web==view)view.evaluateJavascript("previewResult("+JSONObject.quote(id)+","+revision+","+handled+")",null);
+    }
     void openWebsite(String url){
         if(!resumed||web==null||previewPage!=null)return;
         String address=SiteBrowser.address(url);
@@ -299,7 +316,7 @@ public final class Main extends Activity {
         root.removeView(site);site.dispose();site=null;
         if(web!=null){web.setVisibility(View.VISIBLE);if(resumed)resumeChat();}
     }
-    void resumeChat(){web.onResume();if(ready)web.evaluateJavascript("refresh()",null);}
+    void resumeChat(){web.onResume();if(ready)web.evaluateJavascript("maybeOpenPage();refresh()",null);}
     void disposeViews(){
         WebView old=web;web=null;ready=false;pendingScript=null;
         closeSite();root.removeAllViews();

@@ -252,6 +252,7 @@ let returnFocus;
 function closeMenu(){
   viewer++;$('#overlay').hidden=true;$('#menu').replaceChildren();$('header').inert=$('#shell').inert=false;
   (returnFocus?.isConnected?returnFocus:$('#toggle')).focus({preventScroll:true});
+  queueMicrotask(maybeOpenPage);
 }
 document.addEventListener('keydown',e=>{
   if(e.key==='Escape'&&(!$('#overlay').hidden||(!wide.matches&&document.body.classList.contains('side')))){e.preventDefault();back()}
@@ -377,8 +378,24 @@ const arrow=$('#go').innerHTML;
 const pageSize=50;
 let historyStart=0,shownId='';
 let awaitingPage=null;
+const previewed=new Set();
+let launching='';
+function previewResult(id,revision,handled){
+  const key=id+':'+revision;
+  if(launching===key)launching='';
+  if(handled)previewed.add(key);
+  if(chat.id===id&&chat.messages.length===revision)notice(handled?'':'Preview ready. Tap Preview site to open.');
+}
+function launchPreview(automatic=false){
+  const revision=chat.messages.length,key=chat.id+':'+revision;
+  if(automatic&&(launching===key||previewed.has(key)))return;
+  if(!chat.id||!chat.project||!chat.location)return notice('Open a Build chat with a website first.',true);
+  launching=key;notice('Opening preview…');
+  try{Phone.projectPreview(chat.id,revision,automatic)}
+  catch{launching='';notice('Could not open the browser. Tap Preview site to retry.',true)}
+}
 function openPage(target){
-  if(target==='preview'&&chat.project&&chat.location)return Phone.preview(chat.id);
+  if(target==='preview')return launchPreview();
   try{
     const url=new URL(target);
     if(!['https:','http:'].includes(url.protocol)||url.username||url.password)throw Error();
@@ -386,11 +403,15 @@ function openPage(target){
   }catch{notice('Enter a valid HTTPS address.',true)}
 }
 function maybeOpenPage(){
-  if(!awaitingPage||chat.working||chat.id!==awaitingPage.id)return;
-  const {text}=awaitingPage;awaitingPage=null;
+  if(chat.working||document.hidden||!$('#overlay').hidden)return;
   const last=chat.messages.at(-1);
-  if(last?.role==='assistant'&&last.openPage&&chat.messages.at(-2)?.content===text&&
-     !document.hidden&&$('#overlay').hidden&&!input.value)openPage(last.openPage);
+  if(last?.role!=='assistant'||!last.openPage)return;
+  // The saved build reply survives tab changes, approval dialogs and process restarts.
+  if(last.openPage==='preview'&&chat.project&&chat.location){
+    awaitingPage=null;launchPreview(true);return;
+  }
+  if(!awaitingPage||chat.id!==awaitingPage.id||input.value||chat.messages.at(-2)?.content!==awaitingPage.text)return;
+  awaitingPage=null;openPage(last.openPage);
 }
 $('#webpage').onclick=()=>{
   if(!wide.matches)side(false);
@@ -401,9 +422,9 @@ $('#webpage').onclick=()=>{
     const address=field.value.trim();if(!address)return field.focus();
     closeMenu();openPage(/^[a-z][\w+.-]*:/i.test(address)?address:'https://'+address);
   });
-  field.onkeydown=e=>{if(e.key==='Enter')go.click()};field.focus();
+  field.onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();go.click()}};field.focus();
 };
-$('#site').onclick=()=>Phone.preview(chat.id);
+$('#site').onclick=()=>launchPreview();
 function draw(){
   $('#site').hidden=!chat.id||!chat.location||!chat.project;
   const ctx=chat.context,pct=ctx?.capacity?Math.min(100,Math.round(100*ctx.used/ctx.capacity)):null;
@@ -527,8 +548,9 @@ async function refresh(){
     if(chat.id&&(!chat.updated||summary.updated!==chat.updated||summary.title!==chat.title||(summary.fileCount||0)!==(chat.files?.length||0)||summary.revision!==chat.messages.length||!!summary.working!==!!chat.working||summary.review!==chat.review?.key||(summary.tools||0)!==(chat.working?(chat.toolCount??chat.tools?.length??0):0))){
       const result=await request('chat',{id:chat.id});if(current!==epoch)return;
       const pos=thread.scrollTop,reading=chat.updated&&thread.scrollHeight-pos-thread.clientHeight>90;
-      chat=result;draw();if(reading)thread.scrollTop=pos;maybeOpenPage();
+      chat=result;draw();if(reading)thread.scrollTop=pos;
     }
+    maybeOpenPage();
     failures=0;network.hidden=true;
     if($('#status').textContent===waitingForPC)notice('Connected. Send again when ready.');
   }catch(e){
@@ -550,6 +572,9 @@ async function send(){
     try{await request('stop',{id:chat.id});refresh()}catch(e){if(current===epoch)notice(e.message,true)}return;
   }
   const text=input.value.trim();if(!text)return input.focus();
+  if(chat.location&&/^(?:please\s+)?(?:open|show|launch)\s+(?:me\s+)?(?:(?:my|the|this|website|site|project)\s+)*preview(?:\s+on\s+(?:my\s+)?(?:phone|mobile))?(?:\s+please)?[.!?]*$/i.test(text)){
+    drafts.delete(draftKey());input.value='';resize();launchPreview();return;
+  }
   if(input.value.length>input.maxLength)return notice('Shorten the message to 16,000 characters.',true);
   if(!info.name||(chat.id&&!chat.updated)){refresh();return notice(waitingForPC,true)}
   if(!chat.project&&!chat.textOnly&&/\b(make|create|build|implement|develop|code|write|design|fix|edit|update|change|generate)\b/i.test(text)){

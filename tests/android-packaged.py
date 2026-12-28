@@ -18,7 +18,7 @@ with sync_playwright() as pw:
       const c={id:'test',title:'Portfolio',project:'Site',location:'PC',updated:1,revision:5000};
       const messages=Array.from({length:c.revision},(_,i)=>({role:i%2?'assistant':'user',content:'Item '+i}));
       messages[4998].tools=[{type:'commandExecution',input:'test',output:'<img src=x>',status:'completed',exit:0}];
-      window.Phone={preview(id){window.openedSite=id},request(key,route,json){
+      window.Phone={projectPreview(id,rev,auto){window.openedSite=id;previewResult(id,rev,true)},request(key,route,json){
         const body=JSON.parse(json);
         const send=value=>receive(key,JSON.stringify(value));
         if(route==='list')return send(body.version==='v1'?{unchanged:true}:{name:'PC',version:'v1',grant:'g',project:'Site',chats:[c]});
@@ -64,6 +64,21 @@ with sync_playwright() as pw:
     page.get_by_label('Website address').fill('example.com')
     page.get_by_label('Website address').press('Enter')
     assert page.evaluate('urls.slice(1)') == ['https://example.org/help', 'https://example.com/']
+    page.evaluate('''() => {
+      window.launches=[];
+      Phone.projectPreview=(id,n,automatic)=>{launches.push([id,n,automatic]);previewResult(id,n,launches.length>1)};
+      chat.messages.push({role:'user',content:'Show my website'},{role:'assistant',content:'Ready',openPage:'preview'});
+      awaitingPage=null;input.value='Draft';menu('Approval',[]);maybeOpenPage();
+    }''')
+    assert page.evaluate('launches.length') == 0
+    page.evaluate('closeMenu()')
+    assert page.evaluate('launches.length') == 1
+    page.evaluate('maybeOpenPage();maybeOpenPage()')
+    assert page.evaluate('launches') == [['test',4,True],['test',4,True]]
+    assert page.input_value('textarea') == 'Draft'
+    page.fill('textarea','Open the website preview on my phone')
+    page.click('#go')
+    assert page.evaluate('launches.at(-1)') == ['test',4,False]
     assert not errors, errors
     browser.close()
     print('Packaged chat passed: retry, unchanged list, 5,000 messages, tools, preview, draft')
