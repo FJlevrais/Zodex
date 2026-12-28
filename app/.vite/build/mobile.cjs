@@ -110,11 +110,69 @@ async function reply(settings, messages, options={}) {
   return text;
 }
 
+// Keep structured tool summaries separate from model input and approval payloads.
+function toolText(value,limit=4096){
+  if(typeof value!=='string')return '';
+  const text=value.slice(0,limit+1024).replace(/\x1b\[[0-9;]*m/g,'')
+    .replace(/-----BEGIN [^-]*PRIVATE KEY-----[\s\S]*/gi,'[private key hidden]')
+    .replace(/\b(?:sk-|gh[pousr]_|github_pat_|eyJ)[a-zA-Z0-9_.-]{12,}/g,'[hidden]')
+    .replace(/(https?:\/\/)[^\s/]+@/gi,'$1[hidden]@')
+    .replace(/((?:authorization|cookie|[\w-]{0,60}(?:api[_-]?key|token|password|secret))['"]?\s*[:=]\s*|(?:--(?:password|token|api-key)|bearer)\s+)[^\r\n]*/gi,'$1[hidden]');
+  return text.slice(0,limit)+(value.length>limit?'\n… truncated':'');
+}
+function describeTool(item,done){
+  let input='',output='';
+  switch(item.type){
+    case 'commandExecution':input=item.command;output=item.aggregatedOutput;break;
+    case 'fileChange':{
+      const changes=(item.changes||[]).slice(0,30);
+      input=changes.map(f=>`${f.kind?.type||'edit'} ${f.path}`).join('\n');
+      output=changes.map(f=>f.diff?.slice(0,4096)).filter(Boolean).join('\n');break;
+    }
+    case 'webSearch':input=item.query;break;
+    case 'imageView':input=item.path;break;
+    case 'imageGeneration':input=item.savedPath||'Generate image';break;
+    case 'collabAgentToolCall':input=item.tool;output=Object.values(item.agentsStates||{}).map(a=>a.status).join(', ');break;
+    case 'mcpToolCall':case 'dynamicToolCall':{
+      input=[item.server||item.namespace,item.tool].filter(Boolean).join(' / ');
+      const parts=item.result?.content||item.contentItems;
+      output=item.error?.message||(Array.isArray(parts)?parts.filter(p=>p?.type==='text').slice(0,8).map(p=>p.text?.slice(0,4096)).join('\n'):'');break;
+    }
+    default:return;
+  }
+  return {type:item.type,input:toolText(input,3000),output:toolText(output),cwd:toolText(item.cwd,300),
+    status:done?(item.status||'completed'):'running',exit:item.exitCode??undefined,ms:item.durationMs??undefined};
+}
+function trimTools(rows,budget){
+  let used=0;
+  for(let i=rows.length-1;i>=0;i--){
+    used+=JSON.stringify(rows[i]).length;
+    if(used>budget||rows.length-i>200){rows.splice(0,i+1);break;}
+  }
+}
+function historyTool(rows,p,after){
+  if(after<0||!p.call_id)return;
+  if(p.type==='function_call'||p.type==='custom_tool_call'){
+    let args={};try{args=JSON.parse(p.arguments)||{}}catch{}
+    const type=({shell_command:'commandExecution',exec_command:'commandExecution',apply_patch:'fileChange',view_image:'imageView',web_search:'webSearch',spawn_agent:'collabAgentToolCall'})[p.name]||'dynamicToolCall';
+    const input=type==='commandExecution'?args.command||args.cmd:type==='fileChange'?p.input:type==='imageView'?args.path:type==='webSearch'?args.query:p.name;
+    rows.push({key:p.call_id,after,type,input:toolText(input,3000),cwd:toolText(args.workdir,300),status:'running'});
+    if(rows.length>200)rows.shift();
+  }else if(p.type==='function_call_output'||p.type==='custom_tool_call_output'){
+    const index=rows.findLastIndex(t=>t.key===p.call_id);if(index<0)return;
+    const row=rows[index],raw=typeof p.output==='string'?p.output:'';
+    const header=raw.match(/^Exit code: (-?\d+)\s+Wall time: ([\d.]+) seconds?\s+Output:\s*/);
+    const exit=header?Number(header[1]):undefined;
+    rows[index]={...row,status:exit?'failed':'completed',exit,ms:header?Math.round(Number(header[2])*1000):undefined,
+      output:['commandExecution','fileChange'].includes(row.type)?toolText(raw.slice(header?.[0].length||0)):''};
+  }
+}
+
 // Run a separate, ephemeral CLI turn. Never use the visible Electron window.
 function runTask({dir, folder, messages, signal, model, effort, review, progress, activity, executable=path.join(process.resourcesPath,'codex.exe')}) {
   const args=['app-server','--stdio','-c','approval_policy=on-request','-c','approvals_reviewer=user'];
   const prompt=['You are the PC coding agent for a phone user. For requests to build or change something, implement it in the current project, verify the result and report the files you actually changed. For a new website with no framework requested, prefer a directly openable index.html. For ordinary questions just answer. Use project files and command-line tools only. Do not control desktop windows, keyboard, mouse or UI. If approval is unavailable, explain the blocker.',
-    'Previous messages for context (JSON):',JSON.stringify(messages.slice(-17,-1)).slice(-64000),
+    'Previous messages for context (JSON):',JSON.stringify(messages.slice(-17,-1).map(({role,content})=>({role,content}))).slice(-64000),
     'Current request:',messages.at(-1).content].join('\n');
   return new Promise((resolve,reject)=>{
     const child=spawn(executable,args,{cwd:folder,env:{...process.env,CODEX_HOME:dir},windowsHide:true,
@@ -166,6 +224,10 @@ function runTask({dir, folder, messages, signal, model, effort, review, progress
         if(method==='item/completed'&&p.item.type==='collabAgentToolCall')activity?.(null,p.item.agentsStates);
         if(method==='serverRequest/resolved')review?.(null,p.requestId);
         if(method==='item/started')items.set(p.item.id,p.item);
+        if(method==='item/started'||method==='item/completed'){
+          const detail=describeTool(p.item,method==='item/completed');
+          if(detail)progress?.(p.item.id,detail);
+        }
         if(method==='item/completed'){
           items.delete(p.item.id);
           if(p.item.type==='imageGeneration')activity?.(null,null,p.item.result);
@@ -173,7 +235,6 @@ function runTask({dir, folder, messages, signal, model, effort, review, progress
             for(const part of p.item.result.content)if(part?.type==='image')activity?.(null,null,part.data);
           }
           if(p.item.type==='agentMessage')reply=p.item.text;
-          if(['commandExecution','fileChange','mcpToolCall','webSearch'].includes(p.item.type))progress?.(p.item.type);
         }
         if(method==='turn/completed')finish(p.turn.status==='completed'?null:Error(p.turn.status));
       }
@@ -262,11 +323,11 @@ function desktopHistory(dir){
           if(prev?.mtime===stat.mtimeMs&&prev.size===stat.size){if(prev.chat)prev.chat.title=names.get(prev.chat.id)||prev.title;continue;}
           const append=prev?.chat&&stat.ino===prev.ino&&stat.size>prev.size;
           let cursor=append?prev.cursor:0;
-          let chat=append?{...prev.chat,messages:prev.chat.messages.slice(),files:prev.chat.files.slice(),images:new Map(prev.chat.images)}:null;
+          let chat=append?{...prev.chat,toolLog:prev.chat.toolLog?.slice(),messages:prev.chat.messages.slice(),files:prev.chat.files.slice(),images:new Map(prev.chat.images)}:null;
           let meta=!!chat,started=!!chat?.active;
           for await(const {line,offset,length} of records(file,cursor,stat.size)){
             cursor=offset+length+1;
-            if(meta && !line.includes('event_msg') && !line.includes('input_image') && !line.includes('turn_context') && !line.includes('image_generation_call'))continue;
+            if(meta && !line.includes('event_msg') && !line.includes('input_image') && !line.includes('turn_context') && !line.includes('image_generation_call') && !line.includes('function_call') && !line.includes('custom_tool_call'))continue;
             let row;try{row=JSON.parse(line)}catch{continue;}
             const p=row.payload;if(!p)continue;
             if(!meta){
@@ -280,6 +341,7 @@ function desktopHistory(dir){
             }
             if(row.type==='turn_context')chat.model=p.model;
             if(!chat.parent&&row.type==='response_item'){
+              historyTool(chat.toolLog??=[],p,chat.messages.length-1);
               for(const part of imageParts(p)){
                 if(part.image_url.length>2800000)continue;
                 const match=/^data:image\/(png|jpeg|webp);base64,([a-zA-Z0-9+/=]+)$/.exec(part.image_url);
@@ -301,12 +363,14 @@ function desktopHistory(dir){
             }
             if(p.type==='thread_rolled_back'){
               let n=p.num_turns;while(n>0&&chat.messages.length)if(chat.messages.pop().role==='user')n--;
+              chat.toolLog=chat.toolLog?.filter(t=>t.after<chat.messages.length);
               chat.files=[];chat.images.clear();
             }
             if(['user_message','agent_message'].includes(p.type)&&typeof p.message==='string'&&p.message.trim()){
               chat.messages.push({role:p.type==='user_message'?'user':'assistant',content:p.message,at:Date.parse(row.timestamp)||0});
             }
           }
+          if(chat?.toolLog)trimTools(chat.toolLog,180000);
           const title=chat?.messages.find(m=>m.role==='user')?.content.slice(0,75);
           if(chat){chat.title=names.get(chat.id)||title||'Desktop chat';chat.active=started;chat.updated=Math.floor(stat.mtimeMs);}
           cache.set(file,{mtime:stat.mtimeMs,size:stat.size,ino:stat.ino,cursor,chat,title});
@@ -383,7 +447,7 @@ function createSync({ dir, answer, builds=path.join(dir,'builds'), browser=async
   function conversation(key){
     const c=chats.get(key),source=native.get(key);
     if(!source)return c?.desktop?undefined:c;
-    const {images,...base}=source;
+    const {images,toolLog,...base}=source;
     return {...base,context:c?.contextAt>base.updated?c.context:base.context,updated:Math.max(base.updated,c?.updated||0),files:[...base.files,...c?.files||[]],
       messages:[...base.messages,...c?.messages||[]].sort((a,b)=>a.at-b.at)};
   }
@@ -456,16 +520,29 @@ function createSync({ dir, answer, builds=path.join(dir,'builds'), browser=async
     return { name:account.name, theme, browser:!!device?.browser, ...(device?preferences(settings):{}), project:device?.managed?'New PC folder':device?.folder && path.basename(device.folder), grant:device?.grant,
       chats:summaries.sort((a,b)=>b.updated-a.updated) };
   }
-  function get(key,device) {
+  function get(key,device,details=false) {
     const c = conversation(key);
     if (!c || (device && c.owner && c.owner!==device.id)) fail('Chat not found.', 404);
     const job=jobs.get(key);
-    return {...c,review:device?job?.reviews.values().next().value?.data:undefined,tools:job?.tools||c.tools,working:pending.has(key),interrupted:!!c.owner && !pending.has(key) && c.messages.at(-1)?.role==='user'};
+    const {toolLog,...chat}=c;
+    const log=job?.tools||toolLog||native.get(key)?.toolLog||[];
+    if(details&&log.length){
+      const original=native.get(key)?.messages||c.messages;
+      const groups=new Map(),secret=settings().apiKey;
+      for(const {after,key:call,...row} of log){
+        const target=original[after];if(!target)continue;
+        if(secret)for(const field of ['input','output','cwd'])if(row[field])row[field]=row[field].replaceAll(secret,'[hidden]');
+        if(!groups.has(target))groups.set(target,[]);
+        groups.get(target).push({...row,status:row.status==='running'&&!job&&!c.active?'interrupted':row.status});
+      }
+      chat.messages=c.messages.map(m=>groups.has(m)?{...m,tools:groups.get(m)}:m);
+    }
+    return {...chat,review:device?job?.reviews.values().next().value?.data:undefined,toolCount:job?.tools.length,tools:details?c.tools:job?.tools.map(t=>t.type)||c.tools,working:pending.has(key),interrupted:!!c.owner && !pending.has(key) && c.messages.at(-1)?.role==='user'};
   }
   function cancelJobs(deviceId) {
     for(const job of jobs.values())if(!deviceId || job.device===deviceId)job.controller.abort();
   }
-  function startTask(device,{id:key,text,revision,grant,model,effort,from}) {
+  function startTask(device,{id:key,text,revision,grant,model,effort,from,details}) {
     if(!device.folder || !device.grant || grant!==device.grant)fail('Choose a project for this phone in Workspace → Sync, then refresh.',403);
     if(!fs.statSync(device.folder,{throwIfNoEntry:false})?.isDirectory())fail('Project unavailable. Choose a folder again on the PC.',409);
     if(typeof text!=='string' || !text.trim() || text.length>16000)fail('Enter 1–16,000 characters.');
@@ -487,11 +564,19 @@ function createSync({ dir, answer, builds=path.join(dir,'builds'), browser=async
       if(!fs.lstatSync(folder,{throwIfNoEntry:false})?.isDirectory()||fs.realpathSync(folder)!==folder)fail('Build folder moved or unavailable. Start a new chat.',409);
     }
     c.location=folder;
-    const turn={...c,tools:[],agents:[],context:undefined,messages:[...c.messages,{role:'user',content:text.trim()}],updated:Date.now()};
+    const previous=c.toolLog?.slice()||[];
+    if(c.tools?.length)for(const type of c.tools)previous.push({type,after:Math.max(0,c.messages.length-2),status:'legacy'});
+    trimTools(previous,90000);
+    const turn={...c,tools:undefined,toolLog:previous,agents:[],context:undefined,messages:[...c.messages,{role:'user',content:text.trim()}],updated:Date.now()};
     if(JSON.stringify(turn).length>600000)fail('Start a new PC task. This conversation is full.');
     put(turn);
     const controller=new AbortController();
-    const reviews=new Map(),tools=[];
+    const reviews=new Map(),tools=previous.slice();
+    function progress(key,detail){
+      const index=tools.findIndex(t=>t.key===key&&t.after===turn.messages.length-1);
+      tools[index<0?tools.length:index]={...detail,key,after:turn.messages.length-1};
+      trimTools(tools,100000);turn.updated=Math.max(Date.now(),turn.updated+1);
+    }
     const clear=()=>{for(const r of reviews.values())r.resolve({allow:false});reviews.clear()};
     controller.signal.addEventListener('abort',clear,{once:true});
     function review(data,rpcId){
@@ -503,12 +588,12 @@ function createSync({ dir, answer, builds=path.join(dir,'builds'), browser=async
     void (async()=>{
       let content;
       try {
-        content=await task({dir,folder,model:selected.model,effort,messages:turn.messages,signal:controller.signal,review,progress:type=>{if(tools.length<500)tools.push(type)},activity:(tokens,states,data)=>{
+        content=await task({dir,folder,model:selected.model,effort,messages:turn.messages,signal:controller.signal,review,progress,activity:(tokens,states,data)=>{
           if(controller.signal.aborted)return;
           const mime=imageMime(data);
           if(mime){
             try{attach({id:turn.id,data,name:`AI image ${Date.now()}.${mime.slice(6)}`},device,turn);}
-            catch{if(tools.length<500)tools.push('Image unavailable: check sharing limits');}
+            catch{progress(id(),{type:'imageView',status:'failed',output:'Image unavailable: check sharing limits'});}
           }
           if(tokens)turn.context=usage(tokens.last?.totalTokens,tokens.modelContextWindow);
           if(states)for(const [key,state] of Object.entries(states)){
@@ -521,11 +606,15 @@ function createSync({ dir, answer, builds=path.join(dir,'builds'), browser=async
       }catch{
         content=controller.signal.aborted?'PC task stopped. Check any changes already made.':'PC task did not finish. Check the project, desktop provider and sandbox settings before retrying.';
       }
-      try {put({...turn,tools,messages:[...turn.messages,{role:'assistant',content}],updated:Date.now()});}
+      try {
+        const completed={...turn,toolLog:[],messages:[...turn.messages,{role:'assistant',content}],updated:Date.now()};
+        trimTools(tools,Math.min(100000,748000-JSON.stringify(completed).length));
+        put({...completed,toolLog:tools});
+      }
       catch(e){startupError=e.message;}
       finally{clear();jobs.delete(c.id);pending.delete(c.id);}
     })();
-    return get(c.id,device);
+    return get(c.id,device,details===true);
   }
   async function send({id:key, text, revision, model, effort}) {
     if (typeof text !== 'string' || !text.trim() || text.length > 16000) fail('Enter 1–16,000 characters.');
@@ -591,7 +680,7 @@ function createSync({ dir, answer, builds=path.join(dir,'builds'), browser=async
     if(url==='/file')return download(body,device);
     if (url === '/live') fail('Window control was retired. Update Zodex Android to 1.4 or newer.',410);
     if (url === '/list') return list(device);
-    if (url === '/chat') return get(body.id,device);
+    if (url === '/chat') return get(body.id,device,body.details===true);
     if (url === '/task') return startTask(device,body);
     if (url === '/review') {
       const job=jobs.get(body.id);

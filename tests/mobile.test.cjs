@@ -13,8 +13,8 @@ test('pair once, sync across devices, reject stale writes, persist and revoke', 
   const options = {dir,hosts:()=>[host],listenPort,
     settings:()=>({model:'one',enabledModels:'one,two',apiKey:'secret-key'}),
     browser:async tab=>tab?{data:'snapshot'}:{tabs:[{id:7,title:'Preview'}]},
-    task:({folder,messages,signal,review,activity})=>new Promise((resolve,reject)=>{
-      running={folder,messages,signal,resolve,review,activity};signal.addEventListener('abort',()=>reject(Error('Stopped')));
+    task:({folder,messages,signal,review,activity,progress})=>new Promise((resolve,reject)=>{
+      running={folder,messages,signal,resolve,review,activity,progress};signal.addEventListener('abort',()=>reject(Error('Stopped')));
     }),
     answer:async messages=>'Reply to '+messages.at(-1).content};
   let sync=createSync(options);
@@ -61,6 +61,10 @@ test('pair once, sync across devices, reject stale writes, persist and revoke', 
   assert.equal((await post('task',request,second.token)).status,403);
   const turn=await post('task',request,first.token);
   assert.equal(turn.working,true);
+  running.progress('cmd',{type:'commandExecution',input:'pwd',status:'running'});
+  const live=await post('chat',{id:turn.id,details:true},first.token);
+  assert.equal(live.messages[0].tools[0].status,'running');
+  running.progress('cmd',{type:'commandExecution',input:'pwd',status:'completed',output:'Project',exit:0,ms:28});
   assert.equal(running.folder,fs.realpathSync(dir));
   assert.equal((await post('chat',{id:turn.id},second.token)).status,404);
   assert.equal((await post('list',{},second.token)).chats.length,1);
@@ -83,6 +87,11 @@ test('pair once, sync across devices, reject stale writes, persist and revoke', 
   const done=await post('chat',{id:turn.id},first.token);
   assert.equal(done.messages[1].content,'Completed');
   assert.equal(done.working,false);
+  const detailed=await post('chat',{id:turn.id,details:true},first.token);
+  assert.equal(detailed.messages[0].tools.length,1);
+  assert.equal(detailed.messages[0].tools[0].output,'Project');
+  assert.equal(detailed.messages[0].tools[0].exit,0);
+  assert.equal((await post('chat',{id:turn.id,details:true},second.token)).status,404);
   assert.equal(done.context.used,321);
   assert.equal(done.agents[0].result,'Done');
   assert.equal(done.files[0].mime,'image/png');
@@ -127,6 +136,8 @@ test('pair once, sync across devices, reject stale writes, persist and revoke', 
     {type:'event_msg',payload:{type:'user_message',message:'Desktop prompt'}},
     {type:'response_item',payload:{role:'user',content:[{type:'input_image',image_url:'data:image/png;base64,'+data}]}},
     {type:'event_msg',payload:{type:'agent_reasoning',message:'hidden'}},
+    {type:'response_item',payload:{type:'function_call',call_id:'shell1',name:'shell_command',arguments:JSON.stringify({command:'npm test'})}},
+    {type:'response_item',payload:{type:'function_call_output',call_id:'shell1',output:'Exit code: 1\nWall time: 0.25 seconds\nOutput:\nError\nAPI_KEY=example-value\nsecret-key'}},
     {type:'event_msg',payload:{type:'token_count',info:{last_token_usage:{total_tokens:50},model_context_window:500}}},
     {type:'response_item',payload:{type:'function_call_output',output:[{type:'input_image',image_url:'data:image/png;base64,iVBORw0KGgo='}]}},
     {type:'event_msg',payload:{type:'agent_message',message:'Desktop answer'}}];
@@ -137,6 +148,12 @@ test('pair once, sync across devices, reject stale writes, persist and revoke', 
   await sync.local('removeFile',file);
   assert.equal((await post('file',file,first.token)).status,404);
   const desktop=await post('chat',{id:original},first.token);
+  const withTools=await post('chat',{id:original,details:true},first.token);
+  const shell=withTools.messages[0].tools[0];
+  assert.equal(shell.input,'npm test');assert.equal(shell.exit,1);assert.equal(shell.ms,250);
+  assert.match(shell.output,/Error/);assert.doesNotMatch(shell.output,/example-value|secret-key/);
+  assert.equal(desktop.messages[0].tools,undefined);
+  assert.equal((await post('chat',{id:turn.id,details:true},first.token)).messages[0].tools[0].output,'Project');
   const sidebar=await sync.local('mobileChats');
   assert.ok(sidebar.some(c=>c.id===turn.id&&c.project));
   assert.ok(sidebar.some(c=>c.id===chat.id));

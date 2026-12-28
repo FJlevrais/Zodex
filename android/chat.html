@@ -64,6 +64,18 @@ body.themed[data-mode=mesh]{background:radial-gradient(ellipse at 80% 12%,#bdf8e
 #menu img{display:block;width:100%;height:auto;border-radius:8px;cursor:zoom-in}#menu img.zoom{width:auto;max-width:none;cursor:zoom-out}
 #menu:has(img){width:min(96vw,980px);max-height:93vh}#menu .viewer{overflow:auto;max-height:64vh}#menu .result{white-space:pre-wrap;overflow-wrap:anywhere}
 #chats>div{display:flex;align-items:center}#chats>div>button:first-child{flex:1}#chats .more{width:38px;justify-content:center;color:var(--muted,#aaa)}
+.tool-group{margin:10px 0 18px;color:var(--muted,#aaa);font-size:14px}
+.tool-group summary{display:flex;align-items:center;min-height:38px;gap:8px;cursor:pointer;list-style:none}
+.tool-group summary::-webkit-details-marker{display:none}
+.tool-group>summary:after{content:'';width:6px;height:6px;border:solid currentColor;border-width:0 1.5px 1.5px 0;transform:rotate(-45deg)}
+.tool-group[open]>summary:after{transform:rotate(45deg) translateY(-2px)}
+.tool-card{background:var(--surface,#1b1b1b);border:1px solid var(--line,#303030);border-radius:12px;padding:5px 11px;min-width:0}
+.tool-row summary{min-width:0;min-height:39px}.tool-row b{font-weight:500;color:var(--ink,#eee);white-space:nowrap}
+.tool-row code{font:13px monospace;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1;min-width:0}
+.tool-row svg{width:16px;height:16px;flex:none}.tool-row i{font-style:normal;font-size:12px;color:var(--accent,#99caff)}
+.tool-row.failed i{color:var(--error,#ffa799)}.tool-body{border:1px solid var(--line,#333);border-radius:8px;overflow:hidden;margin:0 0 7px}
+#thread .tool-body pre{white-space:pre-wrap;overflow-wrap:anywhere;word-break:break-word;max-height:34vh;overflow:auto;direction:ltr;unicode-bidi:plaintext;font:13px/1.45 monospace;padding:11px;margin:0;border-radius:0;background:var(--base,#141414);color:var(--ink,#eee);user-select:text}
+#thread .tool-body pre.output{background:var(--selected,#262626);color:var(--muted,#bbb)}.tool-body footer{font-size:12px;padding:8px 11px;overflow-wrap:anywhere}
 </style>
 <svg width="0" height="0" style="position:absolute;width:0;height:0"><defs><!--icons-->
 <symbol id="i-panel" viewBox="0 0 20 20"><g fill="none" stroke="currentColor" stroke-width="1.4"><rect x="2" y="3" width="16" height="14" rx="3"/><path d="M8 3v14"/></g></symbol>
@@ -107,6 +119,7 @@ function applyTheme(t){
 try{applyTheme(JSON.parse(Phone.palette()))}catch{}
 let serial=0,info={chats:[]},chat={id:'',messages:[]},epoch=0,busy=false,polling=false,model='',effort='',errorText='';
 function request(route,body={}){
+  if(route==='chat'||route==='task')body.details=true;
   return new Promise((resolve,reject)=>{calls.set(++serial,{resolve,reject});Phone.request(serial,route,JSON.stringify(body))});
 }
 function receive(key,json){
@@ -303,21 +316,43 @@ function draw(){
   $('h1').textContent=chat.project?'What should we build on your PC?':'What should we work on?';
   input.placeholder=chat.id?'Ask for follow-up changes':'Ask Codex anything';
   const stop=chat.working&&chat.project;$('#go').innerHTML=stop?'■':arrow;$('#go').setAttribute('aria-label',stop?'Stop task':'Send');
+  const expanded=new Set([...thread.querySelectorAll('details[open][data-tool]')].map(d=>d.dataset.tool));
   thread.textContent='';
   if(chat.location)el(thread,'button','PC folder · '+chat.project,()=>menu('Saved on your PC',[],chat.location)).className='tools';
-  for(const m of chat.messages){
-    if(chat.tools?.length && m===chat.messages[chat.messages.length-1] && m.role!=='user')toolList();
-    const a=el(thread,'article','');if(m.role==='user'){a.className='mine';a.textContent=m.content;continue}
+  for(const [index,m] of chat.messages.entries()){
+    if(chat.tools?.length && m===chat.messages.at(-1) && m.role!=='user')toolList(chat.tools,index-1,expanded);
+    const a=el(thread,'article','');if(m.role==='user'){a.className='mine';a.textContent=m.content;if(m.tools?.length)toolList(m.tools,index,expanded);continue}
     m.content.split('```').forEach((part,i)=>{
       if(i%2)el(a,'pre',part);else part.split(/(\*\*[^\n]+?\*\*)/g).forEach((s,j)=>el(a,j%2?'strong':'span',j%2?s.slice(2,-2):s));
     });
     const copy=el(a,'button','',async()=>{try{await navigator.clipboard.writeText(m.content)}catch{const r=document.createRange();r.selectNodeContents(a);const s=getSelection();s.removeAllRanges();s.addRange(r);document.execCommand('copy');s.removeAllRanges()}});
     copy.setAttribute('aria-label','Copy');copy.innerHTML='<svg><use href="#i-copy"/></svg>';
+    if(m.tools?.length)toolList(m.tools,index,expanded);
   }
-  if(chat.working){if(chat.tools?.length)toolList();el(thread,'article',chat.review?'Waiting for your response':'◌　Working…').className='tools'}if(chat.interrupted)notice('Task interrupted. Check the project before retrying.',true);
+  if(chat.working){if(chat.tools?.length)toolList(chat.tools,chat.messages.length-1,expanded);el(thread,'article',chat.review?'Waiting for your response':'◌　Working…').className='tools'}if(chat.interrupted)notice('Task interrupted. Check the project before retrying.',true);
   thread.scrollTop=thread.scrollHeight;
 }
-function toolList(){const d=el(thread,'details','');d.className='tools';el(d,'summary',chat.tools.length+' tools used');for(const type of chat.tools)el(d,'p',({commandExecution:'Command',fileChange:'File change',webSearch:'Web search',mcpToolCall:'Connected tool'})[type]||type)}
+function toolList(rows,index,expanded){
+  const key=chat.id+':'+index,d=el(thread,'details','');d.className='tool-group';d.dataset.tool=key;d.open=expanded.has(key);
+  const running=rows.filter(r=>r.status==='running').length;
+  el(d,'summary',rows.length+' tool'+(rows.length===1?'':'s')+' used'+(running?' · '+running+' running':''));
+  const card=el(d,'div','');card.className='tool-card';
+  for(const [i,item] of rows.entries()){
+    const t=typeof item==='string'?{type:item,status:'legacy'}:item;
+    const name=({commandExecution:'Shell',fileChange:'Edit',webSearch:'Search',mcpToolCall:'MCP',dynamicToolCall:'Tool',imageView:'Image',imageGeneration:'Generate',collabAgentToolCall:'Agent'})[t.type]||t.type;
+    const row=el(card,'details',''),summary=el(row,'summary','');row.className='tool-row';row.dataset.tool=key+':'+i;row.open=expanded.has(row.dataset.tool);
+    summary.innerHTML='<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="2" y="3" width="16" height="14" rx="2"/><path d="m5 7 3 3-3 3m5 0h5"/></svg>';
+    el(summary,'b',name);el(summary,'code',t.input||'');
+    const failed=['failed','declined','interrupted'].includes(t.status)||!!t.exit;
+    if(failed)row.classList.add('failed');
+    if(failed||t.status==='running')el(summary,'i',failed?t.status:'Running…');
+    const body=el(row,'div','');body.className='tool-body';
+    if(t.input)el(body,'pre',t.input);
+    if(t.output)el(body,'pre',t.output).className='output';
+    const meta=[t.status==='legacy'?'Only the tool name was saved for this older run.':t.status,t.exit!=null?'Exit '+t.exit:'',t.ms!=null?(t.ms/1000).toFixed(2)+' s':'',t.cwd].filter(Boolean);
+    el(body,'footer',meta.join(' · '));
+  }
+}
 async function refresh(){
   if(polling||busy||document.hidden)return;polling=true;const current=epoch;
   try{
@@ -325,7 +360,7 @@ async function refresh(){
     if(errorText&&$('#status').dataset.network==='yes')notice();
     const summary=data.chats.find(c=>c.id===chat.id);
     if(chat.id&&!summary){openChat({},false);notice('This conversation is no longer shared.',true);return}
-    if(chat.id&&(!chat.updated||summary.updated!==chat.updated||summary.title!==chat.title||(summary.fileCount||0)!==(chat.files?.length||0)||summary.revision!==chat.messages.length||!!summary.working!==!!chat.working||summary.review!==chat.review?.key||(summary.tools||0)!==(chat.working?chat.tools?.length||0:0))){
+    if(chat.id&&(!chat.updated||summary.updated!==chat.updated||summary.title!==chat.title||(summary.fileCount||0)!==(chat.files?.length||0)||summary.revision!==chat.messages.length||!!summary.working!==!!chat.working||summary.review!==chat.review?.key||(summary.tools||0)!==(chat.working?(chat.toolCount??chat.tools?.length??0):0))){
       const result=await request('chat',{id:chat.id});if(current!==epoch)return;
       const pos=thread.scrollTop,reading=chat.updated&&thread.scrollHeight-pos-thread.clientHeight>90;
       chat=result;draw();if(reading)thread.scrollTop=pos;

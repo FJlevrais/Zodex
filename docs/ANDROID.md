@@ -7,11 +7,13 @@ Android automatically follows the active desktop palette, including light, dark 
 ## Pair and sync
 
 1. Use the current Windows build with **Workspace → Sync**. For a compatible older fork installation, close the app and run `py installer/upgrade-local.py --apply` from this checkout.
-2. Install the signed APK from the `android-11` release (Android 9+, up-to-date Android System WebView) or use **Settings → Check for updates**. Existing pairings work on their current network. For new setups choose **Internet · No phone VPN** for mobile data or another Wi-Fi, or select a private adapter for local access. Enter an account name if prompted and press **Create & share** or **Start sharing**.
+2. Install the signed APK from the `android-12` release (Android 9+, up-to-date Android System WebView) or use **Settings → Check for updates**. Existing pairings work on their current network. For new setups choose **Internet · No phone VPN** for mobile data or another Wi-Fi, or select a private adapter for local access. Enter an account name if prompted and press **Create & share** or **Start sharing**.
 3. Press **Pair Android** and scan the code with your phone camera or paste the link into the app. The private link is valid once for two minutes while the pairing screen stays open. Only use links from your own desktop. For each additional phone, generate a new code.
 4. Open the Android sidebar or **Workspace → Sync** on the PC. Desktop conversations marked **PC** automatically include user prompts, assistant messages and supported embedded images from unarchived user sessions. Subagent sessions and private reasoning are excluded. Replies from Android or Sync appear in the shared timeline on both devices, not in the original desktop editor. Sync reads the desktop session without writing to its transcript. **Copy current chat** still creates a separate text snapshot.
 
 ## Chat activity and browser previews
+
+Tap **Tools used** in a conversation, then a tool row to see its input, output and status. Shell commands include the working folder, exit code and duration when reported. Build chats show running tools and retain recent results across follow-ups. Older phone tasks may only have tool names. Desktop history includes supported recorded calls. Commands and output are shortened, common credential patterns are masked, and only recent activity is retained. Tool details in desktop history are visible to paired phones; Build details are restricted to the initiating phone.
 
 On the PC, **Mobile chats** in the sidebar shows the three most recent phone builds and synced text chats. Click a title to see the messages and project folder, or the heading for the full list. The list updates without switching your desktop tab. Phone-only archiving does not remove the chat from the PC. Replies to existing native desktop conversations remain under **Workspace → Sync**.
 
