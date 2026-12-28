@@ -5,7 +5,7 @@ const { randomUUID, createHash } = require('node:crypto');
 const { spawn, execFile } = require('node:child_process');
 const exec = require('node:util').promisify(execFile);
 const { pipeline } = require('node:stream/promises');
-const VERSION = '2.3.1';
+const VERSION = '2.3.2';
 const RELEASES = 'https://api.github.com/repos/FJlevrais/Zodex/releases/latest';
 const ASSET = 'Zodex-26.616.81150-cli180-sky2-app.asar';
 

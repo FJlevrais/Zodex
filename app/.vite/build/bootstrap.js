@@ -5,6 +5,12 @@
     var fs = require('fs');
     var os = require('os');
     var path = require('path');
+    if (process.platform === 'win32') {
+      const iconPath = path.join(__dirname, '../../webview/assets/zodex-icon.png');
+      require('electron').app.on('browser-window-created', (_, win) => {
+        if (typeof win.setIcon === 'function' && !win.isDestroyed()) win.setIcon(iconPath);
+      });
+    }
     // Keep the official Windows CLI package intact, including its matching helpers.
     if (process.platform === 'win32' && process.resourcesPath && !process.env.CODEX_CLI_PATH) {
       var officialRoot = path.join(process.resourcesPath, 'openai-cli');

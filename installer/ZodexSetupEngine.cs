@@ -11,7 +11,7 @@ namespace ZodexSetup
 {
     internal static class SetupEngine
     {
-        public const string Version = "2.3.1";
+        public const string Version = "2.3.2";
 
         public static void Install(string target, Action<string> log, Action<int> progress, bool desktopShortcut)
         {
@@ -87,7 +87,7 @@ namespace ZodexSetup
             try
             {
                 string startMenu = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Programs), "Zodex Desktop.lnk");
-                CreateShortcut(startMenu, exe, dest, exe, "Zodex Desktop");
+                CreateShortcut(startMenu, exe, dest, Path.Combine(dest, "resources", "codex-tray.ico"), "Zodex Desktop");
                 log("Created Start Menu shortcut");
             }
             catch (Exception ex) { log("Note: Start Menu shortcut skipped: " + ex.Message); }
@@ -110,7 +110,7 @@ namespace ZodexSetup
             string dest = Path.GetFullPath(target.Trim().Trim('"'));
             string exe = Path.Combine(dest, "Codex.exe");
             string desktop = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), "Zodex Desktop.lnk");
-            CreateShortcut(desktop, exe, dest, exe, "Zodex Desktop");
+            CreateShortcut(desktop, exe, dest, Path.Combine(dest, "resources", "codex-tray.ico"), "Zodex Desktop");
         }
 
         private static void CreateShortcut(string lnkPath, string targetPath, string workDir, string iconPath, string desc)

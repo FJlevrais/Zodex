@@ -9,12 +9,13 @@ import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
 BASE = 'Zodex-Desktop-v2.0.0-win64/'
-OUTPUT = 'Zodex-Desktop-v2.3.1-win64'
+OUTPUT = 'Zodex-Desktop-v2.3.2-win64'
 EXPECTED = '79fba0c20121773b9b876f38bdd621ef1210d701849087bd36fed5950fd35f8f'
 SKY = '''actions.py audio.js bindings.cjs brain.cjs center.svg chat.cjs cursor.svg flower.svg
 index.html main.cjs OpenSky-LICENSE plan.cjs pointer.html preload.cjs speech.cjs speech.py
 uia.py vision.cjs voice.js'''.split()
 EMBEDDED = {'.vite/build/skydive.cjs': ROOT/'sky/main.cjs', '.vite/build/brain.cjs': ROOT/'sky/brain.cjs'}
+EMBEDDED['webview/assets/zodex-icon.png'] = ROOT/'installer/appicon.png'
 MODULES = list(EMBEDDED) + ['webview/index.html'] + ['.vite/build/' + name for name in
     'bootstrap.js main-CMg-5md_.js src-DBVh5FZA.js preload.js workspace.cjs mobile.cjs'.split()] + ['webview/assets/' + name for name in
     '''commands.js composer-CQBq_Awk.js dropdown-Cq1gji_m.js flower.svg local-remote-selection-DRnEOc8g.js
@@ -110,6 +111,41 @@ def rebuild(raw):
     return struct.pack('<4I', 4, len(padded)+8, len(padded)+4, len(encoded)) + padded + payload
 
 
+def branded_exe(data, staging):
+    # Only the pinned, unsigned Electron shell has these resource IDs.
+    if digest(data) != '9fa3c69cba3dacc3bf70e5a824014f2899dfb6778dbe14724a1b815dbd94e32d':
+        raise ValueError('Unknown Electron shell')
+    import ctypes as c
+    exe = Path(staging)/'Codex.exe'
+    exe.write_bytes(data)
+    ico = (ROOT/'installer/app.ico').read_bytes()
+    group = bytearray(ico[:6])
+    icons = {}
+    ids = {256:1,128:15,64:16,48:17,32:18,24:19,16:20}
+    for pos in range(6, 6+16*struct.unpack_from('<H', ico, 4)[0], 16):
+        size, offset = struct.unpack_from('<II', ico, pos+8)
+        rid = ids[ico[pos] or 256]
+        icons[rid] = ico[offset:offset+size]
+        group.extend(ico[pos:pos+12] + struct.pack('<H',rid))
+    if set(icons) != set(ids.values()):
+        raise ValueError('Incomplete Windows icon')
+    k = c.WinDLL('kernel32', use_last_error=True)
+    k.BeginUpdateResourceW.restype = c.c_void_p
+    handle = c.c_void_p(k.BeginUpdateResourceW(str(exe), False))
+    if not handle: raise c.WinError(c.get_last_error())
+    try:
+        for rid, image in icons.items():
+            if not k.UpdateResourceW(handle, 3, rid, 1033, image, len(image)):
+                raise c.WinError(c.get_last_error())
+        if not k.UpdateResourceW(handle, 14, 'IDR_MAINFRAME', 1033, bytes(group), len(group)):
+            raise c.WinError(c.get_last_error())
+    except BaseException:
+        k.EndUpdateResourceW(handle, True)
+        raise
+    if not k.EndUpdateResourceW(handle, False): raise c.WinError(c.get_last_error())
+    return exe.read_bytes()
+
+
 def build(path, archive=None):
     with path.open('rb') as stream, tempfile.TemporaryDirectory() as staging:
         checksum = hashlib.sha256()
@@ -134,8 +170,14 @@ def build(path, archive=None):
                 if name == 'resources/app.asar':
                     data = rebuild(data)
                     Path('Zodex-26.616.81150-cli180-sky2-app.asar').write_bytes(data)
+                elif name == 'Codex.exe':
+                    data = branded_exe(data, staging)
+                elif name == 'resources/codex-tray.ico':
+                    data = (ROOT/'installer/app.ico').read_bytes()
+                elif name == 'resources/default_app/icon.png':
+                    data = (ROOT/'installer/appicon.png').read_bytes()
                 elif name == 'README.txt':
-                    data = data.replace(b'2.0.0',b'2.3.1').replace(b'Zylo API',b'Zylo Settings')
+                    data = data.replace(b'2.0.0',b'2.3.2').replace(b'Zylo API',b'Zylo Settings')
                 out.writestr(OUTPUT+'/'+name, data)
             for file in sorted((resources/'openai-cli').rglob('*')):
                 if file.is_file():
