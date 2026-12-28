@@ -195,7 +195,7 @@ async function showSync() {
     },3500);
   } catch (e) { if(generation===syncGeneration)message.textContent=e.message; }
 }
-async function syncChat(id) {
+async function syncChat(id,fromSidebar=false) {
   stopSyncView(); const generation = syncGeneration;
   let chat = id ? await mobile('chat',{id}) : {messages:[]};
   if (generation !== syncGeneration) return;
@@ -204,7 +204,7 @@ async function syncChat(id) {
     input.disabled=true; message.textContent='Waiting for your provider…';
     try {
       const next = await mobile('send',{id,text:input.value,revision:chat.messages.length});
-      if (generation === syncGeneration) { message.textContent=''; await syncChat(next.id); }
+      if (generation === syncGeneration) { message.textContent=''; await syncChat(next.id,fromSidebar); }
     } finally { input.disabled=false; }
   },'primary');
   const files=node('div');
@@ -213,19 +213,22 @@ async function syncChat(id) {
     if(!id){const draft=input.value;await syncChat(result.id);const editor=body.querySelector('textarea');if(editor)editor.value=draft;}
     else{chat=await mobile('chat',{id});draw();}
   });
-  const back=button('Back',showSync);back.dataset.back='true';
-  body.replaceChildren(block(chat.title || 'New synced chat',chat.project?`PC task · ${chat.project} · Continue on your phone`:chat.desktop?'Desktop history · Replies here stay in Sync':'Shared with paired devices',attach,back),log,files);
+  const back=button(fromSidebar?'All mobile chats':'Back',fromSidebar?showMobileChats:showSync);back.dataset.back='true';
+  const title=block(chat.title || 'New synced chat',chat.project?`PC task · ${chat.project} · Continue on your phone`:chat.desktop?'Desktop history · Replies here stay in Sync':'Shared with paired devices',attach,back);
+  body.replaceChildren(title,log,files);
   if(chat.location)body.append(block('PC project',chat.location,button('Open folder',()=>mobile('openBuild',{id}))));
   if(!chat.project)body.append(input,send);
   function draw() {
+    const reading=log.childElementCount&&log.scrollHeight-log.scrollTop-log.clientHeight>80,position=log.scrollTop;
     files.replaceChildren(...(chat.files||[]).map(f=>block(f.name,Math.ceil(f.size/1024)+' KB',button('Save',()=>mobile('saveFile',{id,key:f.key})),...(f.embedded?[]:[button('Remove',async()=>{await mobile('removeFile',{id,key:f.key});chat=await mobile('chat',{id});draw()})]))));
     log.replaceChildren(...chat.messages.map(m=>block(m.role==='user'?'You':'Zodex',m.content)));
-    log.scrollTop=log.scrollHeight;
+    if(chat.working)log.append(block('Working on your PC','Waiting for the next reply…'));
+    log.scrollTop=reading?position:log.scrollHeight;
   }
   draw(); input.focus();
   if (id) pollSync(async()=>{
     if (busy) return;
-    try { const next=await mobile('chat',{id}); if (generation===syncGeneration && (next.updated!==chat.updated||next.messages.length!==chat.messages.length)) { chat=next; draw(); } }
+    try { const next=await mobile('chat',{id}); if (generation===syncGeneration && (next.updated!==chat.updated||next.working!==chat.working||next.messages.length!==chat.messages.length)) { chat=next; draw(); } }
     catch (e) { if (generation===syncGeneration) {stopSyncView(); message.textContent=e.message;} }
   },3500);
 }
@@ -342,6 +345,48 @@ function showUpdates() {
 
 const launcher = button('Workspace', () => openTab('Agents'));
 launcher.id = 'zx-launch';
+const mobileSection=node('section');mobileSection.id='zx-mobile-chats';mobileSection.hidden=true;
+const mobileHeading=button('Mobile chats',()=>openMobile());
+const mobileRows=node('div');mobileSection.append(mobileHeading,mobileRows);
+let mobileSummary='',loadingMobile=false;
+function phoneStatus(c){return c.review?'Review on phone':c.working?'Working…':c.project?'Build':'Chat'}
+async function refreshMobileChats(){
+  if(loadingMobile||document.hidden||!mobileSection.isConnected||!desktop?.mobile)return;
+  loadingMobile=true;
+  try{
+    const rows=await mobile('mobileChats');
+    const signature=JSON.stringify(rows);if(signature===mobileSummary)return;
+    mobileSummary=signature;mobileSection.hidden=!rows.length;
+    mobileHeading.textContent=`Mobile chats · ${rows.length}`;
+    mobileRows.replaceChildren(...rows.slice(0,3).map(c=>{
+      const b=button('',()=>openMobile(c.id));
+      b.append(node('span',c.title),node('small',phoneStatus(c)));b.title=c.title;
+      if(c.working)b.className='working';
+      return b;
+    }));
+  }catch(e){console.warn('Mobile chats unavailable',e.message)}finally{loadingMobile=false}
+}
+async function openMobile(id){
+  stopSyncView();tab='Sync';
+  panel.classList.add('mobile-view');header.querySelector('h2').textContent='Mobile chats';
+  body.replaceChildren(node('p','Loading…'));panel.showModal();
+  if(id)await syncChat(id,true);else await showMobileChats();
+}
+async function showMobileChats(){
+  stopSyncView();const generation=syncGeneration;
+  let previous='';
+  async function render(){
+    const rows=await mobile('mobileChats');
+    if(generation!==syncGeneration||previous===JSON.stringify(rows))return;
+    previous=JSON.stringify(rows);
+    body.replaceChildren(...rows.map(c=>block(c.title,phoneStatus(c)+' · '+new Date(c.updated).toLocaleString(),button('Open',()=>syncChat(c.id,true)))));
+    if(!rows.length)body.append(node('p','No mobile chats yet.'));
+  }
+  await render();if(generation===syncGeneration)pollSync(render,3000);
+}
+panel.addEventListener('close',()=>{
+  panel.classList.remove('mobile-view');header.querySelector('h2').textContent='Workspace';
+});
 const meter = button('', () => openTab('Usage'));
 meter.id = 'zx-meter';
 let sentPalette='';
@@ -368,6 +413,7 @@ function tick() {
   reportActivity();
   const row = document.getElementById('zylo-account-row');
   if (row && row.previousElementSibling !== launcher) row.before(launcher);
+  if(row&&launcher.previousElementSibling!==mobileSection){launcher.before(mobileSection);refreshMobileChats()}
   const trigger = Array.from(document.querySelectorAll('button[data-codex-intelligence-trigger]')).find(b => b.getClientRects().length);
   if (trigger && trigger.nextElementSibling !== meter) trigger.after(meter);
   if (!trigger) meter.remove();
@@ -395,4 +441,6 @@ if (window === window.top && !document.documentElement.matches('.compact-window'
     }
   }
   setInterval(refreshWorkspace,1000);refreshWorkspace();
+  setInterval(refreshMobileChats,3000);
+  document.addEventListener('visibilitychange',refreshMobileChats);
 }

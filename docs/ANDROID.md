@@ -13,6 +13,8 @@ Android automatically follows the active desktop palette, including light, dark 
 
 ## Chat activity and browser previews
 
+On the PC, **Mobile chats** in the sidebar shows the three most recent phone builds and synced text chats. Click a title to see the messages and project folder, or the heading for the full list. The list updates without switching your desktop tab. Phone-only archiving does not remove the chat from the PC. Replies to existing native desktop conversations remain under **Workspace → Sync**.
+
 - Use **••• → Archive chat** in the sidebar. Open **Archived chats** and choose **••• → Restore chat** to bring it back. The archive is specific to that pairing and does not change desktop tabs or delete messages.
 - Above the composer, tap **context** for the latest token count and remaining space. Providers that only report usage show tokens without a percentage. Tap **agents** to see reported subagent status and the latest response excerpt. Child sessions stay out of the main chat list.
 - **Images** shows supported embedded screenshots, AI image views, generated images and shared image files. Tap to zoom or save. Desktop history keeps the latest 200 distinct supported images per chat. Build tasks can share image data returned by tools; file paths alone are never downloaded.

@@ -634,7 +634,12 @@ function createSync({ dir, answer, builds=path.join(dir,'builds'), browser=async
       devices:account?.devices.map(({id,name,created,folder,managed,browser}) => ({id,name,created,folder,managed,browser})) || [], ...account && list()};
   }
   async function local(action, input = {}) {
-    if(account&&['status','chat','attach','file'].includes(action))await refreshHistory();
+    // The sidebar only needs the phone store. Never walk the desktop rollouts on its timer.
+    if(action==='mobileChats')return [...chats.values()].filter(c=>!c.desktop)
+      .map(({id,title,updated,project})=>({id,title,updated,project,working:pending.has(id),review:!!jobs.get(id)?.reviews.size}))
+      .sort((a,b)=>b.updated-a.updated);
+    if(account&&['status','chat','attach','file'].includes(action)&&
+       (action==='status'||!chats.has(input.id)||chats.get(input.id).desktop))await refreshHistory();
     if(action==='attach')return attach(input);
     if(action==='file')return download(input);
     if(action==='removeFile'){

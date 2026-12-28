@@ -48,4 +48,16 @@
 #zx-workspace canvas {display:block;margin:16px auto;max-width:100%;height:auto}
 #zx-workspace .sync-log {max-height:40vh;overflow:auto;user-select:text}
 #zx-workspace .sync-log small {white-space:pre-wrap;font-size:14px;opacity:1}
+#zx-mobile-chats {flex:none; min-width:0; margin:3px 8px; max-width:calc(100% - 16px); color:var(--color-token-foreground,CanvasText); -webkit-app-region:no-drag}
+#zx-mobile-chats button {display:flex;align-items:center;gap:8px;width:100%;min-width:0;padding:6px 9px;border-radius:9px;cursor:pointer;font:inherit;font-size:13px;text-align:left;color:inherit}
+#zx-mobile-chats button:hover {background:color-mix(in srgb,currentColor 7%,transparent)}
+#zx-mobile-chats>button {font-weight:550;font-size:12px;opacity:.78}
+#zx-mobile-chats>button::before {content:'';width:10px;height:15px;border:1.5px solid;border-radius:3px}
+#zx-mobile-chats>button::after {content:'›';margin-left:auto;font-size:16px}
+#zx-mobile-chats span {white-space:nowrap;text-overflow:ellipsis;overflow:hidden;min-width:0}
+#zx-mobile-chats small {margin-left:auto;white-space:nowrap;font-size:11px;opacity:.65}
+#zx-mobile-chats .working small {color:var(--accent,#28b894);opacity:1}
+#zx-workspace.mobile-view {width:min(860px,94vw);max-height:90vh}
+#zx-workspace.mobile-view nav {display:none}
+#zx-workspace.mobile-view .sync-log {max-height:54vh;scrollbar-width:thin;padding:0 12px}
 #zx-workspace textarea {width:100%;min-height:70px;border:1px solid var(--line);background:var(--tint);color:inherit;border-radius:12px;padding:12px;margin:10px 0;resize:vertical}

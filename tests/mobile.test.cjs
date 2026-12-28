@@ -137,6 +137,10 @@ test('pair once, sync across devices, reject stale writes, persist and revoke', 
   await sync.local('removeFile',file);
   assert.equal((await post('file',file,first.token)).status,404);
   const desktop=await post('chat',{id:original},first.token);
+  const sidebar=await sync.local('mobileChats');
+  assert.ok(sidebar.some(c=>c.id===turn.id&&c.project));
+  assert.ok(sidebar.some(c=>c.id===chat.id));
+  assert.ok(!sidebar.some(c=>c.id===original||c.messages||c.owner||c.grant));
   const archived=async token=>(await post('list',{},token)).chats.find(c=>c.id===chat.id).archived;
   assert.equal(await archived(first.token),true);
   assert.ok(!await archived(second.token));
@@ -163,6 +167,7 @@ test('pair once, sync across devices, reject stale writes, persist and revoke', 
   const build={grant:(await post('list',{},first.token)).grant,text:'Hey, please make a good portfolio website',revision:0,folder:'C:\\'};
   const site=await post('task',{...build,from:chat.id},first.token);
   assert.equal(site.status,200);
+  assert.equal((await sync.local('mobileChats')).find(c=>c.id===site.id).working,true);
   assert.equal(path.dirname(running.folder),fs.realpathSync(path.join(dir,'builds')));
   assert.equal(site.location,running.folder);
   assert.equal(running.messages.at(-2).content,'Reply to Desktop');
@@ -170,6 +175,7 @@ test('pair once, sync across devices, reject stale writes, persist and revoke', 
   running.resolve('Created index.html');
   const follow=await post('task',{...build,id:site.id,text:'Make it blue',revision:site.messages.length+1},first.token);
   assert.equal(follow.location,site.location);
+  assert.equal((await sync.local('chat',{id:site.id})).messages.at(-2).content,'Created index.html');
   assert.equal(fs.readFileSync(path.join(running.folder,'index.html'),'utf8'),'portfolio');
   running.resolve('Changed color');
   const other=await post('task',build,first.token);
@@ -184,6 +190,9 @@ test('pair once, sync across devices, reject stale writes, persist and revoke', 
   assert.equal((await post('list',{},second.token)).status,401);
   await sync.local('disable');
   assert.equal((await sync.local('status')).online,false);
+  assert.ok((await sync.local('mobileChats')).some(c=>c.id===site.id));
+  await sync.local('delete',{id:site.id});
+  assert.ok(!(await sync.local('mobileChats')).some(c=>c.id===site.id));
 });
 
 test('Internet sharing preserves identity, stops on relay loss and cancels startup', {skip:process.platform!=='win32'}, async t=>{
