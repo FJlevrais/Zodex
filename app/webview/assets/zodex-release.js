@@ -1,5 +1,5 @@
 (() => {
-  const version = '2.2.1';
+  const version = '2.3.0';
   const key = 'zodex.release.dismissed';
   function showNotes(manual=false) {
     if (window.top !== window || document.documentElement.matches('.compact-window') || document.querySelector('#zodex-release')) return;
@@ -41,9 +41,11 @@
         #zodex-release aside {background:color-mix(in srgb,currentColor 6%,transparent);padding:12px;border-radius:12px;margin:18px 0;font-size:14px}
         #zodex-release button {display:block;margin-left:auto;padding:8px 20px;border-radius:24px;background:var(--color-token-foreground,CanvasText);color:var(--color-token-bg-primary,Canvas);font-weight:600;cursor:pointer}
       </style>
-      <small>Zodex &middot; <select aria-label="Release version" style="padding:6px;border-radius:8px;background:var(--color-token-bg-primary,Canvas);color:inherit"><option>${version}</option><option>2.2.0</option><option>2.1.3</option><option>2.1.2</option><option>2.1.1</option><option>2.1.0</option><option>2.0.0</option></select></small>
+      <small>Zodex &middot; <select aria-label="Release version" style="padding:6px;border-radius:8px;background:var(--color-token-bg-primary,Canvas);color:inherit"><option>${version}</option><option>2.2.1</option><option>2.2.0</option><option>2.1.3</option><option>2.1.2</option><option>2.1.1</option><option>2.1.0</option><option>2.0.0</option></select></small>
       <h2 id="release-title">What's new</h2>
-      <section><p><b>Checkpoints.</b> Review affected files and a diff before restoring. If files change, preview again.</p>
+      <section><p><b>Zylo Settings.</b> Create a local theme or try 2018. Open Workspace tools from Others or use Update beside your profile.</p>
+      <p><b>Desktop.</b> Bundles OpenAI CLI 0.180.0. Skydive adds adjustable action speed and improved screen capture.</p></section>
+      <section hidden><p><b>Checkpoints.</b> Review affected files and a diff before restoring. If files change, preview again.</p>
       <p><b>Skydive.</b> Type a command or choose Use mic. Screen sharing is optional.</p>
       <p><b>Desktop.</b> Settings apply without relaunching. Closing the last window exits Zodex and asks first if AI is working.</p></section>
       <section hidden><p><b>Appearance.</b> Try the 2018 galaxy theme or create a custom palette.</p>

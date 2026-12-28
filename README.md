@@ -6,16 +6,16 @@
 
 ## Downloads
 
-- [Windows x64 installer · 2.2.1](https://github.com/FJlevrais/Zodex/releases/download/v2.2.1/Zodex-Setup-v2.2.1-win64.exe) · [Manual ZIP and checksums](https://github.com/FJlevrais/Zodex/releases/tag/v2.2.1)
+- [Windows x64 installer · 2.3.0](https://github.com/FJlevrais/Zodex/releases/download/v2.3.0/Zodex-Setup-v2.3.0-win64.exe) · [Manual ZIP](https://github.com/FJlevrais/Zodex/releases/download/v2.3.0/Zodex-Desktop-v2.3.0-win64.zip) · [Checksums](https://github.com/FJlevrais/Zodex/releases/download/v2.3.0/SHA256SUMS.txt)
 - [Android 1.12.1 RC · signed APK](https://github.com/FJlevrais/Zodex/releases/download/android-15-rc/Zodex-Android-15.apk)
 
 Android 9 or newer. Open **Workspace → Sync** on the current Windows build. Choose a name and your private network address or **Internet · No phone VPN** with Tailscale Funnel on the PC. Select **Create & share → Pair Android**. Scan the QR with your camera or paste the private link into the app. Use a fresh link for each device.
 
 Paired phones can see supported desktop conversation history. Choose **Enable PC builds** beside the phone for coding tasks and website previews. Keep Zodex open on the PC. [Setup, updates and building Android](docs/ANDROID.md)
 
-## Workspace · 2.2.1 (FJlevrais fork)
+## Workspace · 2.3.0 (FJlevrais fork)
 
-For the latest source build on Windows x64, close Zodex and run `installer\setup-cli.ps1` to install the official OpenAI CLI package with SHA-512 and publisher checks. Run `py installer/upgrade-local.py --apply` to install the matching desktop changes. For local speech and desktop controls, see [Skydive setup and checks](docs/SKYDIVE.md).
+**Upgrading from 2.2.1 or earlier?** Close Zodex and use the full Windows installer or extract the manual ZIP into a fresh folder. Both include the verified OpenAI CLI 0.180.0 and matching desktop helpers. Your profiles stay outside the install folder. For optional local speech and desktop controls, see [Skydive setup and checks](docs/SKYDIVE.md).
 
 The source build integrates [upstream 2.2.0](https://github.com/C00lkidReal/Zodex/commit/d1e58050a107420ee34f46f1abe419ce9fec2a07). Open **Appearance** or **Zylo Settings → Appearance** to try the 2018 galaxy theme or save a local palette. **Update** beside the profile opens this fork’s verified update manager.
 
@@ -199,7 +199,7 @@ Zodex works with any OpenAI-compatible endpoint. The default provider in the dem
 | `assets/logo.png` | Logo / Discord asset |
 | `installer/WizardUi.cs` | Shared classic Windows wizard UI (blue sidebar, white page, Back/Next/Cancel footer) |
 | `installer/ZodexSetupEngine.cs`, `installer/ZodexSetupWizard.cs` | Native C# (WinForms) standalone full-app Setup Wizard (`Zodex-Setup-*.exe`) |
-| `installer/build-setup.ps1` | Builds `Zodex-Setup-v2.2.1-win64.exe` from the full-app ZIP with the built-in .NET Framework `csc.exe` (no Python) |
+| `installer/build-setup.ps1` | Builds `Zodex-Setup-v2.3.0-win64.exe` from the full-app ZIP with the built-in .NET Framework `csc.exe` (no Python) |
 | `LEGAL.md` | Full Legal Notice, Terms of Use, Disclaimer and indemnification terms |
 | `LICENSE` | MIT license for original Zodex code only |
 
@@ -209,10 +209,10 @@ The Setup Wizard is a classic Windows wizard written in C# WinForms. It is built
 
 ```powershell
 cd installer
-.\build-setup.ps1 -Zip "D:\path\to\Zodex-Desktop-v2.2.1-win64.zip"
+.\build-setup.ps1 -Zip "D:\path\to\Zodex-Desktop-v2.3.0-win64.zip"
 ```
 
-Output: `installer\dist\Zodex-Setup-v2.2.1-win64.exe`. Run it for the wizard (Welcome -> Terms of Use & Rules -> Choose Install Location -> Installing -> Finish), or use `--install <folder> [--shortcuts]` for unattended extraction.
+Output: `installer\dist\Zodex-Setup-v2.3.0-win64.exe`. Run it for the wizard (Welcome -> Terms of Use & Rules -> Choose Install Location -> Installing -> Finish), or use `--install <folder> [--shortcuts]` for unattended extraction.
 
 ## Troubleshooting
 

@@ -168,10 +168,11 @@ test('close quits when idle, allows cancel for active AI and quits only after ex
 
 test('update manager requires a newer matching package and checks the downloaded bytes', async t => {
   const payload = Buffer.from('demo payload');
-  const asset = { name:'Zodex-26.616.81150-app.asar', size:payload.length, id:123,
+  const asset = { name:'Zodex-26.616.81150-cli180-sky2-app.asar', size:payload.length, id:123,
     digest:'sha256:' + createHash('sha256').update(payload).digest('hex') };
   assert.equal(releaseInfo({tag_name:'v2.1.99'}).version, undefined);
   assert.throws(() => releaseInfo({tag_name:'v2.10.0', assets:[]}), /verified/);
+  assert.throws(() => releaseInfo({tag_name:'v2.10.0', assets:[{...asset,name:'Zodex-26.616.81150-app.asar'}]}), /verified/);
   const info = releaseInfo({tag_name:'v2.10.0', assets:[asset]});
   const dir = temp(t);
   t.mock.method(global, 'fetch', async () => new Response(payload));

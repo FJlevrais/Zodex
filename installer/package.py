@@ -2,12 +2,14 @@ import hashlib
 import json
 from pathlib import Path
 import struct
+import subprocess
+import tempfile
 import sys
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
 BASE = 'Zodex-Desktop-v2.0.0-win64/'
-OUTPUT = 'Zodex-Desktop-v2.2.1-win64'
+OUTPUT = 'Zodex-Desktop-v2.3.0-win64'
 EXPECTED = '79fba0c20121773b9b876f38bdd621ef1210d701849087bd36fed5950fd35f8f'
 SKY = '''actions.py audio.js bindings.cjs brain.cjs center.svg chat.cjs cursor.svg flower.svg
 index.html main.cjs OpenSky-LICENSE plan.cjs pointer.html preload.cjs speech.cjs speech.py
@@ -108,27 +110,41 @@ def rebuild(raw):
     return struct.pack('<4I', 4, len(padded)+8, len(padded)+4, len(encoded)) + padded + payload
 
 
-def build(path):
-    with path.open('rb') as stream:
+def build(path, archive=None):
+    with path.open('rb') as stream, tempfile.TemporaryDirectory() as staging:
         checksum = hashlib.sha256()
         for chunk in iter(lambda: stream.read(1048576), b''):
             checksum.update(chunk)
         if checksum.hexdigest() != EXPECTED:
             raise ValueError('Incorrect base ZIP')
         stream.seek(0)
+        resources = Path(staging) / 'resources'
+        resources.mkdir()
+        (resources / 'app.asar').touch()
+        command = ['powershell.exe', '-NoProfile', '-File', str(ROOT/'installer/setup-cli.ps1'), '-Root', staging]
+        if archive:
+            command.extend(['-Archive', str(archive)])
+        subprocess.run(command, check=True)
         with zipfile.ZipFile(stream) as source, zipfile.ZipFile(OUTPUT+'.zip','w',zipfile.ZIP_DEFLATED,compresslevel=6) as out:
             for item in source.infolist():
                 name = item.filename.removeprefix(BASE)
+                if name.lower() in ('resources/codex.exe','resources/codex-command-runner.exe','resources/codex-windows-sandbox-setup.exe'):
+                    continue
                 data = source.read(item)
                 if name == 'resources/app.asar':
                     data = rebuild(data)
-                    Path('Zodex-26.616.81150-app.asar').write_bytes(data)
+                    Path('Zodex-26.616.81150-cli180-sky2-app.asar').write_bytes(data)
                 elif name == 'README.txt':
-                    data = data.replace(b'2.0.0',b'2.2.1')
+                    data = data.replace(b'2.0.0',b'2.3.0').replace(b'Zylo API',b'Zylo Settings')
                 out.writestr(OUTPUT+'/'+name, data)
+            for file in sorted((resources/'openai-cli').rglob('*')):
+                if file.is_file():
+                    out.write(file, OUTPUT+'/'+file.relative_to(staging).as_posix())
+            for file in ['installer/setup-skydive.ps1','docs/SKYDIVE.md']:
+                out.write(ROOT/file, OUTPUT+'/'+file)
             for name in SKY:
                 out.writestr(OUTPUT+'/resources/sky/'+name, (ROOT/'sky'/name).read_bytes())
 
 
 if __name__ == '__main__':
-    build(Path(sys.argv[1]))
+    build(Path(sys.argv[1]), *sys.argv[2:])

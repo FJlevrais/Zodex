@@ -345,7 +345,7 @@ function showUpdates() {
       message.textContent = await desktop.update(info.version) ? 'Restarting…' : 'Canceled.';
     }, 'primary')));
   });
-  body.replaceChildren(block('Zodex 2.2.1', 'Stable releases · FJlevrais/Zodex', check), node('p', 'Downloads only the app package. Verifies its SHA-256 before restarting and keeps the previous package as app.asar.previous.'));
+  body.replaceChildren(block('Zodex 2.3.0', 'Stable releases · FJlevrais/Zodex', check), node('p', 'Downloads only the app package. Verifies its SHA-256 before restarting and keeps the previous package as app.asar.previous.'));
 }
 
 const launcher = button('Workspace', () => openTab('Agents'));

@@ -1,12 +1,12 @@
-# Inspect and build v2.2.1
+# Inspect and build v2.3.0
 
 Read [the wizard](../installer/ZodexSetupWizard.cs), [extraction and shortcut logic](../installer/ZodexSetupEngine.cs), [compiler script](../installer/build-setup.ps1) and [packaging script](../installer/package.py) before running the installer. The manual ZIP is the same payload without the wizard. Setup is unsigned. Do not disable Windows protections.
 
 Download `SHA256SUMS.txt` and your chosen file from the versioned GitHub release. In PowerShell compare the corresponding hash before running anything. Stop if it differs.
 
 ```powershell
-Get-FileHash .\Zodex-Setup-v2.2.1-win64.exe -Algorithm SHA256
-Get-FileHash .\Zodex-Desktop-v2.2.1-win64.zip -Algorithm SHA256
+Get-FileHash .\Zodex-Setup-v2.3.0-win64.exe -Algorithm SHA256
+Get-FileHash .\Zodex-Desktop-v2.3.0-win64.zip -Algorithm SHA256
 Get-Content .\SHA256SUMS.txt
 ```
 
@@ -14,11 +14,13 @@ To rebuild, check out the desired fork revision and download the [v2.0.0 manual 
 
 ```powershell
 python installer/package.py .\Zodex-Desktop-v2.0.0-win64.zip
-.\installer\build-setup.ps1 -Zip .\Zodex-Desktop-v2.2.1-win64.zip
+.\installer\build-setup.ps1 -Zip .\Zodex-Desktop-v2.3.0-win64.zip
 ```
 
 The packager verifies the public base ZIP, replaces listed app modules, and adds the listed Skydive files. It does not need a local installation or user profile. The compiled installer is under `installer/dist`. Compiler timestamps and compression versions can change output hashes. This is not a source build of the precompiled runtime. Review [Skydive](../sky/) before enabling voice: it can use the microphone, send screen contents to your configured provider and interact with your desktop.
 
 ## Updates for this fork
 
-Run `node --test tests/*.test.cjs` with Node 26. For each compatible release bump the version in `workspace.cjs`, the Updates page, changelog, installer and packager. The packager also emits `Zodex-26.616.81150-app.asar`. Attach that exact asset to a stable `vMAJOR.MINOR.PATCH` release on `FJlevrais/Zodex`. GitHub must report a SHA-256 digest. The updater compares version numbers, downloads only that asset and checks both digest and size. A push to main alone is not an update. Do not publish the same asset name for changes that require a different Electron runtime, native sidecars or external Skydive files; those require a matching full installation.
+The build replaces the base CLI and sandbox helpers with the official Windows x64 OpenAI CLI 0.180.0 package. PowerShell and tar.exe are required. `setup-cli.ps1` downloads the pinned npm archive and checks SHA-512 and OpenAI signatures. Optionally pass the local npm archive as a second argument to `package.py` for an offline build.
+
+Run `node --test tests/*.test.cjs` with Node 26. For each compatible release bump the version in `workspace.cjs`, the Updates page, changelog, installer and packager. The packager also emits `Zodex-26.616.81150-cli180-sky2-app.asar`. Attach that exact asset to a stable `vMAJOR.MINOR.PATCH` release on `FJlevrais/Zodex`. GitHub must report a SHA-256 digest. The updater compares version numbers, downloads only that asset and checks both digest and size. Use a new asset name for incompatible runtime or external helper changes. Versions before 2.3.0 require the full installation.

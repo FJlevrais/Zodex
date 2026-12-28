@@ -11,7 +11,7 @@ namespace ZodexSetup
 {
     internal static class SetupEngine
     {
-        public const string Version = "2.2.1";
+        public const string Version = "2.3.0";
 
         public static void Install(string target, Action<string> log, Action<int> progress, bool desktopShortcut)
         {
@@ -80,6 +80,7 @@ namespace ZodexSetup
             string asar = Path.Combine(dest, "resources", "app.asar");
             string jb = Path.Combine(dest, "resources", "jailbreaks", "ojb", "GPT6LUNASOFT.txt");
             if (!File.Exists(asar)) throw new Exception("Install failed: resources\\app.asar missing");
+            if (!File.Exists(Path.Combine(dest, "resources", "openai-cli", "bin", "codex.exe"))) throw new Exception("Install failed: OpenAI CLI missing");
             if (!File.Exists(jb)) throw new Exception("Install failed: bundled jailbreaks missing");
             log("Application files extracted (" + exe + ")");
 
