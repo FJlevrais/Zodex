@@ -208,7 +208,7 @@ function register({ ipcMain, dialog, app, BrowserWindow, nativeImage }, sky, set
   app.once('will-quit',()=>sync?.stop());
   const ready = app.whenReady().then(async () => {
     const { createSync, reply } = require('./mobile.cjs');
-    sync = createSync({dir:process.env.CODEX_HOME, answer:messages => reply(settings,messages)});
+    sync = createSync({dir:process.env.CODEX_HOME, settings, answer:(messages,options) => reply(settings,messages,options)});
     await sync.ready;
   });
   ready.catch(err => console.error('Mobile sync unavailable', err));

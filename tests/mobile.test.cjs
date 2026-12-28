@@ -11,8 +11,9 @@ test('pair once, sync across devices, reject stale writes, persist and revoke', 
   const host = '127.0.0.1', listenPort = 48127;
   let running;
   const options = {dir,hosts:()=>[host],listenPort,
-    task:({folder,messages,signal})=>new Promise((resolve,reject)=>{
-      running={folder,messages,signal,resolve};signal.addEventListener('abort',()=>reject(Error('Stopped')));
+    settings:()=>({model:'one',enabledModels:'one,two',apiKey:'secret-key'}),
+    task:({folder,messages,signal,review})=>new Promise((resolve,reject)=>{
+      running={folder,messages,signal,resolve,review};signal.addEventListener('abort',()=>reject(Error('Stopped')));
     }),
     answer:async messages=>'Reply to '+messages.at(-1).content};
   let sync=createSync(options);
@@ -36,6 +37,10 @@ test('pair once, sync across devices, reject stale writes, persist and revoke', 
   assert.equal((await post('pair',{code})).status,403);
   const second=await post('pair',{code:(await sync.local('invite')).split('/').pop(),name:'B'});
   const chat=await post('send',{text:'Hello',revision:0},first.token);
+  const catalog=await post('list',{},first.token);
+  assert.deepEqual(catalog.models,['one','two']);
+  assert.ok(!JSON.stringify(catalog).includes('secret-key'));
+  assert.equal((await post('send',{text:'Hello',revision:0,model:'disabled'},first.token)).status,400);
   assert.equal(chat.messages[1].content,'Reply to Hello');
   assert.equal((await post('list',{},second.token)).chats[0].id,chat.id);
   await sync.local('send',{id:chat.id,text:'Desktop',revision:2});
@@ -54,6 +59,19 @@ test('pair once, sync across devices, reject stale writes, persist and revoke', 
   assert.equal((await post('chat',{id:turn.id},second.token)).status,404);
   assert.equal((await post('list',{},second.token)).chats.length,1);
   assert.equal((await post('stop',{id:turn.id},second.token)).status,409);
+  const decision=running.review({kind:'Run command',command:'pwd'},42);
+  const {review}=await post('chat',{id:turn.id},first.token);
+  assert.equal(review.command,'pwd');
+  const response={id:turn.id,key:review.key,allow:true};
+  assert.equal((await post('review',response,second.token)).status,409);
+  assert.equal((await post('review',{...response,allow:'yes'},first.token)).status,400);
+  assert.equal((await post('review',response,first.token)).status,200);
+  assert.equal((await decision).allow,true);
+  const deny=running.review({kind:'Change files'},43);
+  assert.equal((await post('review',response,first.token)).status,409);
+  const pending=await post('chat',{id:turn.id},first.token);
+  await post('review',{id:turn.id,key:pending.review.key,allow:false},first.token);
+  assert.equal((await deny).allow,false);
   running.resolve('Completed');
   const done=await post('chat',{id:turn.id},first.token);
   assert.equal(done.messages[1].content,'Completed');
@@ -61,7 +79,9 @@ test('pair once, sync across devices, reject stale writes, persist and revoke', 
   assert.equal((await post('task',{...request,id:turn.id},first.token)).status,409);
   await post('task',{...request,id:turn.id,revision:2},first.token);
   assert.equal(running.messages.length,3);
+  const revoked=running.review({kind:'Run command'},44);
   await sync.local('project',{id:phone.id});
+  assert.equal((await revoked).allow,false);
   assert.ok(running.signal.aborted);
   assert.equal((await post('task',request,first.token)).status,403);
   sync.stop(); sync=createSync(options); await sync.ready;
@@ -115,11 +135,13 @@ test('both provider formats return text and expose no tools', async t=>{
       assert.equal(url,chat?'https://test/v1/chat/completions':'https://test/v1/responses');
       assert.equal(opts.headers.Authorization,'Bearer private');
       const data=JSON.parse(opts.body);
+      assert.equal(data.model,'second');
+      assert.equal(chat?data.reasoning_effort:data.reasoning.effort,'high');
       assert.deepEqual(chat?data.messages:data.input,messages);
       assert.equal(data.tools,undefined);
       return Response.json(chat?{choices:[{message:{content:'OK'}}]}:{output:[{type:'message',content:[{text:'OK'}]}]});
     });
-    assert.equal(await reply(()=>({baseUrl:'https://test/v1',apiKey:'private',model:'test',wireApi}),messages),'OK');
+    assert.equal(await reply(()=>({baseUrl:'https://test/v1',apiKey:'private',model:'test',enabledModels:'second',wireApi}),messages,{model:'second',effort:'high'}),'OK');
     t.mock.restoreAll();
   }
 });

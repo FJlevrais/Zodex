@@ -1,11 +1,11 @@
 # Zodex Android
 
-Zodex Android has its own chat interface. Navigating, typing or opening a thread on Android does not control the desktop window. **New PC task** sends a request to a separate background CLI process. **Text chat** uses the provider without project tools.
+Zodex Android opens directly in **New chat** without a project. Typing, navigation and model choices are independent of the desktop window. **Chat** uses the PC provider without file or command access. Tap the model name to change the model or reasoning level for phone messages. The sidebar contains synced chats and any optional authorized project.
 
 ## Pair and sync
 
 1. Use the current Windows build with **Workspace → Sync**. For a compatible older fork installation, close the app and run `py installer/upgrade-local.py --apply` from this checkout.
-2. Install the signed APK from the `android-5` release (Android 9+) or use **Menu → Check for updates**. Existing pairings work on their current network. For new setups choose **Internet · No phone VPN** for mobile data or another Wi-Fi, or select a private adapter for local access. Enter an account name if prompted and press **Create & share** or **Start sharing**.
+2. Install the signed APK from the `android-6` release (Android 9+, up-to-date Android System WebView) or use **Settings → Check for updates**. Existing pairings work on their current network. For new setups choose **Internet · No phone VPN** for mobile data or another Wi-Fi, or select a private adapter for local access. Enter an account name if prompted and press **Create & share** or **Start sharing**.
 3. Press **Pair Android** and scan the code with your phone camera or paste the link into the app. The private link is valid once for two minutes while the pairing screen stays open. Only use links from your own desktop. For each additional phone, generate a new code.
 4. Use **New synced chat** or **Copy current chat**. Copies include user and assistant text only, not the original thread's future changes. Sync chats refresh while open. Replies use the desktop provider, including the prior messages in the synced chat. A conflicting send is rejected; review the latest messages before resending. Delete synced chats from the PC.
 
@@ -15,9 +15,11 @@ Keep the PC awake with Zodex open. Internet mode needs Tailscale running on the 
 
 ## PC tasks
 
-On your PC, open **Workspace → Sync → Choose project** beside the paired phone. Select a project folder and confirm **Allow tasks**. On Android choose **New PC task**. Only the PC chooses the working folder. The phone cannot use the old screen or input APIs. Each task chat belongs to the initiating device and is visible in desktop Sync. Other paired phones see shared text chats, not these tasks.
+For optional file and command access, open **Workspace → Sync → Choose project** beside the paired phone on your PC. Select a project folder and confirm **Allow tasks**. On Android tap **Chat** and select that folder to start a **Build** conversation. Only the PC chooses the working folder. Each task chat belongs to the initiating device and is visible in desktop Sync. Other paired phones see shared text chats, not these tasks.
 
-The bundled CLI uses the desktop configuration, workspace-write sandbox, and on-request user approval policy. Tasks requiring interactive approval may not complete. A task can edit files and run commands. One task runs at a time for up to 15 minutes; recent conversation history accompanies follow-ups. You can leave the chat and check back. Tap the square to stop, or use **Revoke tasks** on the PC. Stopping does not undo edits. Changing projects requires a new task chat. Project permission persists until revoked or unpaired. Stopping sharing cancels active tasks.
+The bundled app server uses the desktop configuration, workspace-write sandbox, and on-request user approval policy. A task can edit files and run commands. One task runs at a time for up to 15 minutes; recent conversation history accompanies follow-ups. You can leave the chat and check back. Tap the square to stop, or use **Revoke tasks** on the PC. Stopping does not undo edits. Changing projects requires a new task chat. Project permission persists until revoked or unpaired. Stopping sharing cancels active tasks.
+
+Allow Android notifications for alerts during a phone task. Tap **Review request** in Zodex to inspect a command, file change, permission or question. Only the initiating phone can answer, once per request. Additional permission grants are limited to the current turn. The phone checks for requests while a task is running; offline or restricted background activity can delay alerts. Windows UAC, other applications, external sign-ins and separate desktop conversations are outside this approval channel.
 
 ## Updates and signing
 

@@ -1,6 +1,9 @@
-<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="io.github.fjlevrais.zodex" android:versionCode="5" android:versionName="1.4.0">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="io.github.fjlevrais.zodex" android:versionCode="6" android:versionName="1.5.0">
     <uses-sdk android:minSdkVersion="28" android:targetSdkVersion="35" />
     <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <application android:label="Zodex" android:icon="@drawable/logo" android:theme="@android:style/Theme.Material.NoActionBar" android:allowBackup="false" android:usesCleartextTraffic="false">
         <activity android:name=".Main" android:exported="true" android:windowSoftInputMode="adjustResize" android:configChanges="orientation|screenSize|keyboardHidden">
@@ -15,6 +18,7 @@
                 <data android:scheme="zodex" android:host="pair" />
             </intent-filter>
         </activity>
+        <service android:name=".TaskWatch" android:foregroundServiceType="dataSync" android:exported="false" />
         <receiver android:name=".Updates$Result" android:exported="false" />
     </application>
 </manifest>

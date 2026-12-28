@@ -1,5 +1,5 @@
 """Windows build, using JDK 21 and Android SDK platform / build-tools 35."""
-import hashlib, os, shutil, subprocess, sys, zipfile
+import hashlib, os, re, shutil, subprocess, sys, zipfile
 from pathlib import Path
 from xml.etree import ElementTree
 
@@ -35,6 +35,17 @@ run('jar','cf',build/'app.jar','-C',build/'classes','.')
 run('java','-cp',tools/'lib/d8.jar','com.android.tools.r8.D8','--min-api','28','--lib',platform,'--output',build/'dex',build/'app.jar')
 with zipfile.ZipFile(build/'raw.apk','a',zipfile.ZIP_DEFLATED) as out:
     out.write(build/'dex/classes.dex','classes.dex')
+    html=Path('chat.html').read_text(encoding='utf-8')
+    icons=[]
+    for name,asset in dict(send='arrow-up-D8p6izYM',new='compose-DJxy0j47',settings='settings.cog-CgM7a4Fu',
+                           folder='folder-rpqzYGXT',plus='plus-B7s7D1ZB',copy='copy-zXL24462',chat='chat-CTIRYpF7').items():
+        file='app/webview/assets/'+asset+'.js'
+        source=(Path('..')/file).read_bytes() if (Path('..')/file).exists() else subprocess.check_output(['git','show','HEAD:'+file])
+        box=re.search(r'viewBox:`([0-9. ]+)`',source.decode()).group(1)
+        paths=re.findall(r'd:`(M[0-9A-Za-z., -]+)`',source.decode())
+        if not paths: raise ValueError(asset)
+        icons.append(f'<symbol id="i-{name}" viewBox="{box}" fill="currentColor">'+''.join(f'<path fill-rule="evenodd" d="{p}"/>' for p in paths)+'</symbol>')
+    out.writestr('assets/chat.html',html.replace('<!--icons-->',''.join(icons)))
 run(tools/'zipalign.exe','-f','4',build/'raw.apk',build/'aligned.apk')
 keydir.mkdir(exist_ok=True)
 password = keydir/'android.dpapi'

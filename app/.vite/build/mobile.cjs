@@ -67,13 +67,23 @@ async function certificate() {
     key,pin:hash(Buffer.from(der,'base64'))};
 }
 
-async function reply(settings, messages) {
-  const { baseUrl, apiKey, model, userAgent, wireApi } = settings();
+function preferences(settings, requested={}) {
+  const {model,enabledModels=''}=settings();
+  const models=[...new Set([model,...enabledModels.split(',')].filter(m=>typeof m==='string' && /^[\w][\w./:-]{0,127}$/.test(m)))];
+  if(requested.model!==undefined && !models.includes(requested.model))fail('Model unavailable. Refresh and select another model.');
+  const effort=requested.effort;
+  if(effort!==undefined && !['low','medium','high','xhigh'].includes(effort))fail('Invalid reasoning level.');
+  return {models,model:requested.model??model,effort};
+}
+async function reply(settings, messages, options={}) {
+  const config=settings();
+  const { baseUrl, apiKey, userAgent, wireApi } = config;
+  const {model,effort}=preferences(()=>config,options);
   const chat = wireApi === 'chat';
   const response = await fetch(baseUrl + (chat ? '/chat/completions' : '/responses'), {
     method:'POST', redirect:'error', signal:AbortSignal.timeout(120000),
     headers:{ 'Content-Type':'application/json', ...(apiKey && {Authorization:'Bearer ' + apiKey}), ...(userAgent && {'User-Agent':userAgent}) },
-    body:JSON.stringify({ model, stream:false, ...(chat ? { messages } : { input:messages, store:false }) })
+    body:JSON.stringify({ model, stream:false, ...(chat ? { messages, reasoning_effort:effort } : { input:messages, store:false, reasoning:effort?{effort}:undefined }) })
   });
   if (!response.ok) fail('Provider returned HTTP ' + response.status + '. Check desktop provider settings.', 502);
   const data = await response.json();
@@ -83,33 +93,75 @@ async function reply(settings, messages) {
 }
 
 // Run a separate, ephemeral CLI turn. Never use the visible Electron window.
-function runTask({dir, folder, messages, signal, executable=path.join(process.resourcesPath,'codex.exe')}) {
-  const args=['exec','--ephemeral','--json','--skip-git-repo-check','--sandbox','workspace-write',
-    '-c','approval_policy=on-request','-c','approvals_reviewer=user','-C',folder,'-'];
+function runTask({dir, folder, messages, signal, model, effort, review, progress, executable=path.join(process.resourcesPath,'codex.exe')}) {
+  const args=['app-server','--stdio','-c','approval_policy=on-request','-c','approvals_reviewer=user'];
   const prompt=['You are handling a phone request in the selected PC project. Use project files and command-line tools only. Do not control desktop windows, keyboard, mouse or UI. If approval is unavailable, explain the blocker.',
     'Previous messages for context (JSON):',JSON.stringify(messages.slice(-17,-1)).slice(-64000),
     'Current request:',messages.at(-1).content].join('\n');
   return new Promise((resolve,reject)=>{
     const child=spawn(executable,args,{cwd:folder,env:{...process.env,CODEX_HOME:dir},windowsHide:true,
       signal,timeout:15*60*1000,stdio:['pipe','pipe','ignore']});
-    let reply='', complete=false;
+    let reply='', finished=false, threadId;
+    const items=new Map();
+    function finish(error){
+      if(finished)return;
+      finished=true;child.stdin.end();child.kill();
+      if(error || !reply.trim())reject(error||Error('No response'));else resolve(reply.slice(0,64000));
+    }
+    const write=data=>{if(!finished && !signal.aborted && child.stdin.writable)child.stdin.write(JSON.stringify(data)+'\n')};
+    async function question({id,method,params:p}){
+      const item=items.get(p.itemId);
+      const command=method==='item/commandExecution/requestApproval';
+      const file=method==='item/fileChange/requestApproval';
+      const permissions=method==='item/permissions/requestApproval';
+      const input=method==='item/tool/requestUserInput';
+      if(method==='mcpServer/elicitation/request')return write({id,result:{action:'decline'}});
+      if(!command&&!file&&!permissions&&!input)return write({id,error:{code:-32601,message:'Unsupported phone request'}});
+      const details=command?{command:p.command||item?.command,cwd:p.cwd||item?.cwd,network:p.networkApprovalContext}:
+        file?{changes:item?.changes,grantRoot:p.grantRoot}:permissions?{permissions:p.permissions,cwd:p.cwd}:{questions:p.questions};
+      const kind=command?'Run command':file?'Change files':permissions?'Grant permissions for this turn':'Question';
+      const request={kind,reason:p.reason,...details};
+      let decision={allow:false};
+      if(review && !signal.aborted && p.threadId===threadId && JSON.stringify(request).length<=48000 &&
+          (!command||details.command||details.network) && (!file||details.changes?.length||details.grantRoot)){
+        decision=await review(request,id);
+      }
+      const result=input?{answers:decision.answers||{}}:permissions?{permissions:decision.allow?p.permissions:{},scope:'turn'}:
+        {decision:decision.allow?'accept':'decline'};
+      write({id,result});
+    }
     const lines=require('node:readline').createInterface({input:child.stdout});
     lines.on('line',line=>{
       let event;try{event=JSON.parse(line);}catch{return;}
-      if(event.type==='item.completed' && event.item?.type==='agent_message')reply=event.item.text;
-      if(event.type==='turn.completed')complete=true;
+      if(finished)return;
+      const {id,method,params:p,result,error}=event;
+      if(method && id!=null){question(event).catch(finish);return;}
+      if(error)return finish(Error(error.message));
+      if(id===1){
+        write({method:'initialized'});
+        write({id:2,method:'thread/start',params:{cwd:folder,model,ephemeral:true,sandbox:'workspace-write',approvalPolicy:'on-request',approvalsReviewer:'user'}});
+      }else if(id===2){
+        threadId=result?.thread?.id;if(!threadId)return finish(Error('No thread'));
+        write({id:3,method:'turn/start',params:{threadId,effort,input:[{type:'text',text:prompt,text_elements:[]}]}});
+      }else if(threadId && p?.threadId===threadId){
+        if(method==='serverRequest/resolved')review?.(null,p.requestId);
+        if(method==='item/started')items.set(p.item.id,p.item);
+        if(method==='item/completed'){
+          items.delete(p.item.id);
+          if(p.item.type==='agentMessage')reply=p.item.text;
+          if(['commandExecution','fileChange','mcpToolCall','webSearch'].includes(p.item.type))progress?.(p.item.type);
+        }
+        if(method==='turn/completed')finish(p.turn.status==='completed'?null:Error(p.turn.status));
+      }
     });
     child.stdin.on('error',()=>{});
-    child.once('error',reject);
-    child.once('close',code=>{
-      if(code===0 && complete && reply?.trim())resolve(reply.slice(0,64000));
-      else reject(Error('Task failed'));
-    });
-    child.stdin.end(prompt);
+    child.once('error',finish);
+    child.once('close',()=>finish(Error('Task stopped')));
+    write({id:1,method:'initialize',params:{clientInfo:{name:'zodex_android',title:'Zodex Android',version:'1.5.0'}}});
   });
 }
 
-function createSync({ dir, answer, hosts = addresses, listenPort = port, funnel = openFunnel, task = runTask }) {
+function createSync({ dir, answer, settings=()=>({}), hosts = addresses, listenPort = port, funnel = openFunnel, task = runTask }) {
   const root = path.join(dir, 'mobile');
   const accountFile = path.join(root, 'account.json');
   let account, server, invite, tunnel, startupError = '', starting;
@@ -139,19 +191,20 @@ function createSync({ dir, answer, hosts = addresses, listenPort = port, funnel 
     }
   }
   function list(device) {
-    return { name:account.name, project:device?.folder && path.basename(device.folder), grant:device?.grant,
+    return { name:account.name, ...(device?preferences(settings):{}), project:device?.folder && path.basename(device.folder), grant:device?.grant,
       chats:[...chats.values()].filter(c=>!device || !c.owner || c.owner===device.id).map(({id,title,updated,messages,project}) =>
-      ({id,title,updated,project,revision:messages.length,working:pending.has(id)})).sort((a,b) => b.updated-a.updated) };
+      ({id,title,updated,project,revision:messages.length,working:pending.has(id),review:jobs.get(id)?.reviews.values().next().value?.data.key,tools:jobs.get(id)?.tools.length})).sort((a,b) => b.updated-a.updated) };
   }
   function get(key,device) {
     const c = chats.get(key);
     if (!c || (device && c.owner && c.owner!==device.id)) fail('Chat not found.', 404);
-    return {...c, working:pending.has(key),interrupted:!!c.owner && !pending.has(key) && c.messages.at(-1)?.role==='user'};
+    const job=jobs.get(key);
+    return {...c,review:device?job?.reviews.values().next().value?.data:undefined,tools:job?.tools||c.tools,working:pending.has(key),interrupted:!!c.owner && !pending.has(key) && c.messages.at(-1)?.role==='user'};
   }
   function cancelJobs(deviceId) {
     for(const job of jobs.values())if(!deviceId || job.device===deviceId)job.controller.abort();
   }
-  function startTask(device,{id:key,text,revision,grant}) {
+  function startTask(device,{id:key,text,revision,grant,model,effort}) {
     if(!device.folder || !device.grant || grant!==device.grant)fail('Choose a project for this phone in Workspace → Sync, then refresh.',403);
     if(!fs.statSync(device.folder,{throwIfNoEntry:false})?.isDirectory())fail('Project unavailable. Choose a folder again on the PC.',409);
     if(typeof text!=='string' || !text.trim() || text.length>16000)fail('Enter 1–16,000 characters.');
@@ -159,25 +212,34 @@ function createSync({ dir, answer, hosts = addresses, listenPort = port, funnel 
     if(!c || c.owner!==device.id || c.grant!==grant)fail('Project changed. Start a new PC task.',409);
     if(c.messages.length!==revision)fail('Chat changed. Refresh before sending.',409);
     if(jobs.size || pending.has(c.id))fail('Wait for the current PC task to finish.',429);
-    const turn={...c,messages:[...c.messages,{role:'user',content:text.trim()}],updated:Date.now()};
+    preferences(settings,{model,effort});
+    const turn={...c,tools:[],messages:[...c.messages,{role:'user',content:text.trim()}],updated:Date.now()};
     if(JSON.stringify(turn).length>600000)fail('Start a new PC task. This conversation is full.');
     put(turn);
     const controller=new AbortController();
-    jobs.set(c.id,{device:device.id,controller});pending.add(c.id);
+    const reviews=new Map(),tools=[];
+    const clear=()=>{for(const r of reviews.values())r.resolve({allow:false});reviews.clear()};
+    controller.signal.addEventListener('abort',clear,{once:true});
+    function review(data,rpcId){
+      if(!data){reviews.get(rpcId)?.resolve({allow:false});reviews.delete(rpcId);return;}
+      if(controller.signal.aborted)return Promise.resolve({allow:false});
+      return new Promise(resolve=>reviews.set(rpcId,{data:{...data,key:id()},resolve}));
+    }
+    jobs.set(c.id,{device:device.id,controller,reviews,tools});pending.add(c.id);
     void (async()=>{
       let content;
       try {
-        content=await task({dir,folder:device.folder,messages:turn.messages,signal:controller.signal});
+        content=await task({dir,folder:device.folder,model,effort,messages:turn.messages,signal:controller.signal,review,progress:type=>{if(tools.length<500)tools.push(type)}});
       }catch{
         content=controller.signal.aborted?'PC task stopped. Check any changes already made.':'PC task did not finish. Check the project, desktop provider and sandbox settings before retrying.';
       }
-      try {put({...turn,messages:[...turn.messages,{role:'assistant',content}],updated:Date.now()});}
+      try {put({...turn,tools,messages:[...turn.messages,{role:'assistant',content}],updated:Date.now()});}
       catch(e){startupError=e.message;}
-      finally{jobs.delete(c.id);pending.delete(c.id);}
+      finally{clear();jobs.delete(c.id);pending.delete(c.id);}
     })();
     return get(c.id,device);
   }
-  async function send({id:key, text, revision}) {
+  async function send({id:key, text, revision, model, effort}) {
     if (typeof text !== 'string' || !text.trim() || text.length > 16000) fail('Enter 1–16,000 characters.');
     const c = key ? chats.get(key) : {id:id(), title:text.trim().slice(0,75), messages:[]};
     if (c?.owner) fail('Continue this PC task from its paired phone.',403);
@@ -187,7 +249,8 @@ function createSync({ dir, answer, hosts = addresses, listenPort = port, funnel 
     try {
       const messages = [...c.messages, {role:'user', content:text.trim()}];
       let content;
-      try { content = await answer(messages); }
+      preferences(settings,{model,effort});
+      try { content = await answer(messages,{model,effort}); }
       catch (err) { if (err.status === 502) throw err; fail('Could not reach the desktop AI provider.',502); }
       const next = {...c, messages:[...messages,{role:'assistant',content}], updated:Date.now()};
       put(next);
@@ -210,6 +273,20 @@ function createSync({ dir, answer, hosts = addresses, listenPort = port, funnel 
     if (url === '/list') return list(device);
     if (url === '/chat') return get(body.id,device);
     if (url === '/task') return startTask(device,body);
+    if (url === '/review') {
+      const job=jobs.get(body.id);
+      const entry=job?.reviews.entries().next().value;
+      if(job?.device!==device.id || !entry || entry[1].data.key!==body.key)fail('Request expired or already answered.',409);
+      const [rpcId,{data,resolve}]=entry;
+      if(typeof body.allow!=='boolean')fail('Choose Allow or Deny.');
+      const answers=Object.create(null);
+      if(data.questions && body.allow)for(const q of data.questions){
+        const text=body.answers?.[q.id];
+        if(typeof text!=='string'||!text.trim()||text.length>4000)fail('Answer each question.');
+        answers[q.id]={answers:[text]};
+      }
+      job.reviews.delete(rpcId);resolve({allow:body.allow,answers});return {};
+    }
     if (url === '/stop') {
       const job=jobs.get(body.id);
       if(job?.device!==device.id)fail('No active PC task.',409);
