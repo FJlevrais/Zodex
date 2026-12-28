@@ -81,6 +81,10 @@ body.themed[data-mode=mesh]{background:radial-gradient(ellipse at 80% 12%,#bdf8e
 #network{display:flex;align-items:center;gap:8px;color:var(--error,#ffc8bc);overflow-wrap:anywhere;font-size:13px}#network button{flex:none;text-decoration:underline}
 #thread{overflow-anchor:none}#menu{overflow-wrap:anywhere}#menu .dismiss{float:right;width:44px;justify-content:center;font-size:22px}
 #status,#network span{max-height:15vh;overflow:auto}#chats p{padding:0 10px}
+#menu.web-address{padding:22px;border-radius:24px;background:var(--pane,#17191e);text-align:left}
+#menu.web-address input{display:block;width:100%;height:52px;margin:16px 0 12px;border:1px solid var(--line,#363b43);border-radius:16px;padding:0 15px;background:var(--surface,#24272d);font-size:16px;direction:ltr;color:var(--ink,#fff)}
+#menu.web-address input:focus{outline:2px solid var(--accent,#75e5cb);outline-offset:1px}
+#menu.web-address button:last-child{justify-content:center;border-radius:24px;background:var(--selected,#26423f);color:var(--ink,#fff);font-weight:600;min-height:48px}
 </style>
 <svg width="0" height="0" style="position:absolute;width:0;height:0"><defs><!--icons-->
 <symbol id="i-panel" viewBox="0 0 20 20"><g fill="none" stroke="currentColor" stroke-width="1.4"><rect x="2" y="3" width="16" height="14" rx="3"/><path d="M8 3v14"/></g></symbol>
@@ -260,7 +264,7 @@ function menu(title,entries,help=''){
   viewer++;
   if($('#overlay').hidden)returnFocus=document.activeElement;
   $('header').inert=$('#shell').inert=true;
-  const m=$('#menu');m.textContent='';
+  const m=$('#menu');m.classList.remove('web-address');m.textContent='';
   const dismiss=el(m,'button','×',closeMenu);dismiss.className='dismiss';dismiss.setAttribute('aria-label','Close dialog');
   el(m,'h3',title).id='dialogTitle';if(help)el(m,'p',help);
   for(const [label,fn,selected] of entries){const b=el(m,'button',label,()=>{closeMenu();fn()});if(selected)el(b,'small','✓')}
@@ -391,6 +395,7 @@ function maybeOpenPage(){
 $('#webpage').onclick=()=>{
   if(!wide.matches)side(false);
   menu('Open website',[],'Enter a web address to browse inside Zodex.');
+  $('#menu').classList.add('web-address');
   const field=el($('#menu'),'input','');field.type='url';field.placeholder='https://example.com';field.setAttribute('aria-label','Website address');
   const go=el($('#menu'),'button','Open',()=>{
     const address=field.value.trim();if(!address)return field.focus();

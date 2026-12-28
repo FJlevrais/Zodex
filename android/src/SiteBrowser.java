@@ -2,7 +2,6 @@ package io.github.fjlevrais.zodex;
 
 import android.net.Uri;
 import android.util.Base64;
-import android.view.Gravity;
 import android.webkit.*;
 import android.widget.*;
 import java.io.ByteArrayInputStream;
@@ -18,6 +17,7 @@ final class SiteBrowser extends LinearLayout {
     final WebView page;
     final Connection pc;
     final Main main;
+    final BrowserChrome chrome;
     volatile boolean closed;
     static String address(String raw){
         if(raw==null||raw.length()>8192||raw.contains("\\"))return null;
@@ -32,25 +32,19 @@ final class SiteBrowser extends LinearLayout {
     SiteBrowser(Main main,Connection source,String chat,String remote){
         super(main);this.main=main;setOrientation(VERTICAL);setBackgroundColor(0xff18191b);
         pc=source==null?null:new Connection(source);
-        LinearLayout bar=new LinearLayout(main);bar.setGravity(Gravity.CENTER_VERTICAL);addView(bar);
         page=new WebView(main);
-        Button back=control(bar,"‹","Back",this::back);
-        Button forward=control(bar,"›","Forward",()->page.goForward());
-        TextView label=new TextView(main);label.setSingleLine();label.setEllipsize(android.text.TextUtils.TruncateAt.END);
-        label.setTextColor(0xffeeeeee);label.setText("PC preview");bar.addView(label,new LayoutParams(0,-2,1));
-        control(bar,"↻","Refresh",()->page.reload());control(bar,"×","Close preview",main::closeSite);
-        ProgressBar progress=new ProgressBar(main,null,android.R.attr.progressBarStyleHorizontal);addView(progress,new LayoutParams(-1,6));
+        String host="site-"+java.util.UUID.randomUUID()+".invalid";
+        chrome=new BrowserChrome(this,remote!=null?remote:"https://"+host+"/");
         addView(page,new LayoutParams(-1,0,1));
+        chrome.attach();
         WebSettings s=page.getSettings();s.setAllowFileAccess(false);s.setAllowContentAccess(false);
         // Remote sites never share the preview interceptor, PC connection or chat bridge.
         s.setDomStorageEnabled(remote!=null);
         s.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
         s.setJavaScriptEnabled(true);s.setCacheMode(WebSettings.LOAD_NO_CACHE);
         s.setBuiltInZoomControls(true);s.setDisplayZoomControls(false);s.setUseWideViewPort(true);s.setLoadWithOverviewMode(true);
-        String host="site-"+java.util.UUID.randomUUID()+".invalid";
-        forward.setEnabled(false);
         page.setWebChromeClient(new WebChromeClient(){
-            @Override public void onProgressChanged(WebView v,int value){progress.setProgress(value);progress.setVisibility(value==100?INVISIBLE:VISIBLE);}
+            @Override public void onProgressChanged(WebView v,int value){if(!closed)chrome.loading(value);}
         });
         page.setWebViewClient(new WebViewClient(){
             boolean local(Uri uri){return "https".equals(uri.getScheme())&&host.equals(uri.getAuthority());}
@@ -65,13 +59,12 @@ final class SiteBrowser extends LinearLayout {
                 return false;
             }
             @Override public void onPageStarted(WebView v,String url,android.graphics.Bitmap icon){
-                if(remote!=null&&!closed)label.setText(Uri.parse(url).getHost());
+                chrome.update(url);
             }
             @Override public void onPageFinished(WebView v,String url){
-                if(closed)return;
-                label.setText(remote!=null?Uri.parse(url).getHost():"PC preview · "+Uri.parse(url).getPath());
-                forward.setEnabled(v.canGoForward());back.setContentDescription(v.canGoBack()?"Back":main.previewPage!=null?"Back to preview":"Back to chat");
+                chrome.update(v.getUrl());
             }
+            @Override public void doUpdateVisitedHistory(WebView v,String url,boolean reload){chrome.update(url);}
             @Override public boolean onRenderProcessGone(WebView v,RenderProcessGoneDetail detail){
                 if(main.site==SiteBrowser.this||main.previewPage==SiteBrowser.this){main.closeSite();main.notice("Browser closed unexpectedly.");}
                 return true;
@@ -99,17 +92,12 @@ final class SiteBrowser extends LinearLayout {
                 }finally{transfers.release();}
             }
         });
-        page.loadUrl(remote!=null?remote:"https://"+host+"/");
-    }
-    Button control(LinearLayout bar,String text,String description,Runnable action){
-        Button b=new Button(main);b.setText(text);b.setTextSize(22);b.setContentDescription(description);
-        b.setOnClickListener(v->action.run());int size=Math.round(48*getResources().getDisplayMetrics().density);
-        bar.addView(b,new LayoutParams(size,size));return b;
+        page.loadUrl(chrome.home);
     }
     static WebResourceResponse unavailable(){
         return new WebResourceResponse("text/plain","UTF-8",404,"Unavailable",null,new ByteArrayInputStream(
             "Preview unavailable. Check PC sharing and build an index.html, then refresh.".getBytes(StandardCharsets.UTF_8)));
     }
     void back(){if(page.canGoBack())page.goBack();else main.backToPreview();}
-    void dispose(){if(closed)return;closed=true;if(pc!=null)pc.close();removeView(page);page.destroy();}
+    void dispose(){if(closed)return;closed=true;if(chrome.editor!=null)chrome.editor.dismiss();if(pc!=null)pc.close();removeView(page);page.destroy();}
 }
