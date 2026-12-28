@@ -71,7 +71,7 @@ public final class Main extends Activity {
                 new AlertDialog.Builder(this).setTitle("Reconnect to this PC?")
                     .setMessage("Use the new pairing link from your desktop. Remove the previous device entry in Workspace → Sync after reconnecting.")
                     .setNegativeButton("Cancel",null).setPositiveButton("Continue",(d,i)->pair(link)).show();
-            }
+            }else if(saved==null)desktop();
         }else pair(link);
         check(false);
     }
@@ -98,15 +98,17 @@ public final class Main extends Activity {
             if(sending)return;
             String value=invite.getText().toString();sending=true;status.setText("Connecting…");
             pool.execute(()->{
-                try{Connection c=Connection.pair(value);c.save(this);ui.post(()->{account=c;sending=false;getIntent().setData(null);home();});}
+                try{Connection c=Connection.pair(value);c.save(this);ui.post(()->{account=c;sending=false;getIntent().setData(null);home();desktop();});}
                 catch(Exception e){ui.post(()->{sending=false;error(e);});}
             });
         }),14);
         add(feed,label("Only pair with your own PC. Your provider key stays there.",13,MUTED,false),18);
     }
+    void desktop(){startActivity(new Intent(this,Desktop.class));}
     void home(){
         chatId=null;layout("Chats");status.setText("Connecting to "+account.name+"…");
-        add(root,action("Live desktop  →",true,()->startActivity(new Intent(this,Live.class))),10);
+        add(root,action("Open Zodex",true,this::desktop),10);
+        add(root,action("Window viewer",false,()->startActivity(new Intent(this,Live.class))),8);
         add(root,action("＋  New synced chat",false,()->open("","New chat")),10);refresh();
     }
     void open(String id,String name){

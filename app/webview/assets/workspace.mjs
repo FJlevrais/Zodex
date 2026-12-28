@@ -1,5 +1,6 @@
 import { agents, context, localDay, record } from './metrics.mjs';
 import qrcode from './qrcode.mjs';
+import { phoneLayout } from './mobile-ui.mjs';
 
 const desktop = window.zodexDesktop;
 const number = n => n.toLocaleString();
@@ -346,6 +347,7 @@ function tick() {
   if (panel.open && !busy && tab === 'Agents' && !body.contains(document.activeElement)) showAgents();
 }
 if (window === window.top && !document.documentElement.matches('.compact-window')) {
+  window.zodexPhoneLayout=phoneLayout;
   document.body.append(panel); tick(); setInterval(tick, 1000);
   setInterval(liveIndicator,1500);
 }

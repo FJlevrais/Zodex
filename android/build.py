@@ -35,6 +35,7 @@ run('jar','cf',build/'app.jar','-C',build/'classes','.')
 run('java','-cp',tools/'lib/d8.jar','com.android.tools.r8.D8','--min-api','28','--lib',platform,'--output',build/'dex',build/'app.jar')
 with zipfile.ZipFile(build/'raw.apk','a',zipfile.ZIP_DEFLATED) as out:
     out.write(build/'dex/classes.dex','classes.dex')
+    out.write('desktop.html','assets/desktop.html')
 run(tools/'zipalign.exe','-f','4',build/'raw.apk',build/'aligned.apk')
 keydir.mkdir(exist_ok=True)
 password = keydir/'android.dpapi'

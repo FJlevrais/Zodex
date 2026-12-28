@@ -4,6 +4,7 @@ const path = require('node:path');
 const os = require('node:os');
 const https = require('node:https');
 const crypto = require('node:crypto');
+const gzip = require('node:util').promisify(require('node:zlib').gzip);
 const { spawn } = require('node:child_process');
 const exec = require('node:util').promisify(require('node:child_process').execFile);
 const id = () => crypto.randomUUID();
@@ -87,9 +88,52 @@ function liveWindow(win) {
   const wc=win.webContents;
   const valid=()=>!win.isDestroyed() && !wc.isDestroyed() && wc.getURL().startsWith('app://-/');
   let capturing=false, last=0;
-  return async body=>{
+  const fonts=new Map();
+  return async (body, authorized)=>{
     if (!valid() || !win.isVisible() || win.isMinimized()) fail('Open the approved Zodex window on your PC.',409);
     const [width,height]=win.getContentSize();
+    if(body.type==='layout') {
+      if (capturing) fail('Layout busy.',429);
+      capturing=true; last=Date.now();
+      try {
+        const view=await wc.executeJavaScript('window.zodexPhoneLayout()');
+        if(!valid() || !view?.body)fail('Open the main Zodex window.',409);
+        const css=hash(view.css);
+        if(css===body.css)delete view.css;
+        else view.css=view.css.replace(/url\(["']?(?:[^)"']*\/)?(KaTeX_[\w-]+\.woff2)["']?\)/g,(url,file)=>{
+          if(!fonts.has(file)){
+            const asset=path.join(__dirname,'../../webview/assets',file);
+            fonts.set(file,fs.existsSync(asset)?`url(data:font/woff2;base64,${fs.readFileSync(asset).toString('base64')})`:url);
+          }
+          return fonts.get(file);
+        });
+        const data=JSON.stringify(view), digest=hash(data);
+        if(data.length>8000000)fail('This view is too large. Use window view.',413);
+        if(digest===body.digest)return {css,digest};
+        const packed=await gzip(data,{level:3});
+        if(packed.length>2800000)fail('This view is too large. Use window view.',413);
+        return {css,digest,layout:packed.toString('base64')};
+      } finally {capturing=false;}
+    }
+    if(['activate','edit','context','wheel','choose'].includes(body.type)) {
+      const editing=body.type==='edit';
+      if(!Number.isSafeInteger(body.target) || body.target<1)fail('Invalid control.');
+      if(editing && (typeof body.text!=='string' || body.text.length>16000))fail('Invalid text.');
+      if(!win.isFocused())win.focus();
+      if(!win.isFocused())fail('Finish the PC dialog first.',409);
+      const option=body.type==='choose'?body.option:null;
+      if(option!==null && (!Number.isSafeInteger(option) || option<0))fail('Invalid selection.');
+      const point=await wc.executeJavaScript(`window.zodexPhoneLayout(${body.target},${editing},${option})`);
+      if(!authorized() || !valid() || !win.isFocused() || !point)fail('Control changed. Refresh and try again.',409);
+      if(option!==null)return {};
+      if(editing){
+        if(body.text)await wc.insertText(body.text);else wc.delete();
+        return {};
+      }
+      const ratio=width/point.viewport;
+      body={type:body.type==='context'?'right':body.type==='wheel'?'scroll':'tap',delta:body.delta,
+        width,height,x:Math.floor(point.x*ratio),y:Math.floor(point.y*ratio)};
+    }
     if (body.type==='frame') {
       if (capturing || Date.now()-last<100) fail('Frame busy.',429);
       capturing=true; last=Date.now();
@@ -206,10 +250,10 @@ function createSync({ dir, answer, hosts = addresses, listenPort = port, funnel 
     if (!device) fail('Pair this device again.',401);
     if (url==='/live') {
       const grant=live;
-      if (!grant || grant.device!==device.id || (body.session!==grant.session && !(body.type==='frame' && !body.session)))
+      if (!grant || grant.device!==device.id || (body.session!==grant.session && !(['frame','layout'].includes(body.type) && !body.session)))
         fail('On your PC, choose Workspace → Sync → Allow live for this phone.',403);
       if (body.type==='end') { endLive(); return {}; }
-      const result=await grant.handle(body);
+      const result=await grant.handle(body,()=>live===grant);
       if (grant!==live) fail('Live access ended.',403);
       return {...result,session:grant.session};
     }
