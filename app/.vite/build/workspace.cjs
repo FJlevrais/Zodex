@@ -146,12 +146,86 @@ function closeHandler({ app, dialog }, active) {
   };
 }
 
-function register({ ipcMain, dialog, app, BrowserWindow }, sky) {
+// Electron expects premultiplied BGRA on Windows. Cache one complete rotation.
+function ringFrames(nativeImage) {
+  return Array.from({length:16}, (_, step) => {
+    const bitmap = Buffer.alloc(32 * 32 * 4);
+    for (let y = 0; y < 32; y++) for (let x = 0; x < 32; x++) {
+      const dx = x - 15.5, dy = y - 15.5, radius = Math.hypot(dx, dy);
+      const alpha = Math.min(1, 16 - radius);
+      if (alpha <= 0) continue;
+      const angle = (Math.atan2(dy, dx) / (2 * Math.PI) - step / 16 + 2) % 1;
+      const arc = Math.max(0, Math.min(1, 3 - Math.abs(radius - 11)));
+      const light = arc * (0.2 + 0.8 * angle);
+      bitmap.set([(38 + light * 217) * alpha, (23 + light * 195) * alpha,
+        (10 + light * 75) * alpha, 255 * alpha], (y * 32 + x) * 4);
+    }
+    return nativeImage.createFromBitmap(bitmap, {width:32, height:32});
+  });
+}
+
+function taskbar(nativeImage) {
+  const windows = new Set();
+  const notices = new WeakMap();
+  let frames, timer, frame = 0;
+  function stop(win) {
+    if (!windows.delete(win)) return;
+    if (!windows.size) { clearInterval(timer); timer = null; }
+    const notice = notices.get(win);
+    notices.delete(win);
+    if (!win.isDestroyed()) {
+      if (notice) notice();
+      else win.setOverlayIcon(null, '');
+    }
+  }
+  function tick() {
+    frame = (frame + 1) % frames.length;
+    for (const win of windows) {
+      if (win.isDestroyed()) stop(win);
+      else win.setOverlayIcon(frames[frame], 'AI working');
+    }
+  }
+  return {
+    has: win => windows.has(win), stop,
+    notice(win, display) {
+      if (windows.has(win)) notices.set(win, display);
+      else display();
+    },
+    dismiss(win) { notices.delete(win); },
+    start(win) {
+      if (windows.has(win) || win.isDestroyed()) return;
+      frames ??= ringFrames(nativeImage);
+      windows.add(win);
+      win.setProgressBar(-1);
+      win.setOverlayIcon(frames[frame], 'AI working');
+      timer ??= setInterval(tick, 75).unref();
+    }
+  };
+}
+
+function register({ ipcMain, dialog, app, BrowserWindow, nativeImage }, sky) {
+  const spinner = globalThis.zodexSpinner = taskbar(nativeImage);
   const working = new WeakSet();
-  ipcMain.on('zodex:working', (event, active) => {
+  const observed = new WeakSet();
+  ipcMain.on('zodex:working', (event, active, running) => {
     if (event.senderFrame !== event.sender.mainFrame || !event.senderFrame?.url.startsWith('app://-/')) return;
     if (active) working.add(event.sender);
     else working.delete(event.sender);
+    if (process.platform !== 'win32') return;
+    const win = BrowserWindow.fromWebContents(event.sender);
+    if (!win || win.isDestroyed()) return;
+    if (!observed.has(win)) {
+      observed.add(win);
+      const sender = event.sender;
+      const clear = () => { working.delete(sender); spinner.stop(win); };
+      sender.on('render-process-gone', clear);
+      sender.on('did-start-navigation', (_, url, sameDocument, mainFrame) => {
+        if (mainFrame && !sameDocument) clear();
+      });
+      win.once('closed', clear);
+    }
+    if (active && running) spinner.start(win);
+    else spinner.stop(win);
   });
   globalThis.zodexCloseWindow = closeHandler({ app, dialog }, () =>
     BrowserWindow.getAllWindows().some(win => working.has(win.webContents)) || globalThis.zyloRetries?.busy() || sky?.isBusy());
@@ -199,4 +273,19 @@ function register({ ipcMain, dialog, app, BrowserWindow }, sky) {
     } catch (err) { await fs.rm(file, { force: true }); throw err; }
   });
 }
-module.exports = { register, snapshot, repository, releaseInfo, download, closeHandler };
+// Windows tools add PATH in uppercase. A second spelling breaks Start-Process.
+function windowsShellEnv(env) {
+  const result = { ...env };
+  for (const name of Object.keys(result)) {
+    if (name.toUpperCase() === 'PATH' && name !== 'PATH') {
+      result.PATH ??= result[name];
+      delete result[name];
+    }
+  }
+  if (result.TEMP && !Object.keys(result).some(name => name.toLowerCase() === 'npm_config_cache')) {
+    result.npm_config_cache = path.join(result.TEMP, 'zodex-npm-cache');
+  }
+  return result;
+}
+
+module.exports = { register, snapshot, repository, releaseInfo, download, closeHandler, taskbar, windowsShellEnv };

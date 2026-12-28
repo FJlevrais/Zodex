@@ -11,10 +11,19 @@ let manager, unsubscribe, tab = 'Agents', busy = false, usageError = '';
 const baselines = new Map();
 let lastWorking;
 function reportActivity() {
-  const working = manager?.getCachedConversations().some(c => c.turns?.at(-1)?.status === 'inProgress' || c.threadRuntimeStatus?.type === 'active') || false;
-  if (working !== lastWorking) {
-    desktop?.working?.(working);
-    lastWorking = working;
+  let state = 'idle';
+  for (const c of manager?.getCachedConversations() || []) {
+    const runtime = c.threadRuntimeStatus;
+    if (c.turns?.at(-1)?.status !== 'inProgress' && runtime?.type !== 'active') continue;
+    state = 'waiting';
+    if (!runtime?.activeFlags?.some(flag => flag === 'waitingOnApproval' || flag === 'waitingOnUserInput')) {
+      state = 'running';
+      break;
+    }
+  }
+  if (state !== lastWorking) {
+    desktop?.working?.(state !== 'idle', state === 'running');
+    lastWorking = state;
   }
 }
 
@@ -23,9 +32,9 @@ function connect(next) {
   manager = next;
   baselines.clear();
   for (const c of manager.getCachedConversations()) if (c.latestTokenUsageInfo) baselines.set(c.id, c.latestTokenUsageInfo);
-  unsubscribe = manager.addNotificationCallback(['turn/started', 'turn/completed', 'thread/tokenUsage/updated'], ({ method, params }) => {
-    if (method !== 'thread/tokenUsage/updated') reportActivity();
-    if (method === 'turn/completed') return;
+  unsubscribe = manager.addNotificationCallback(['turn/started', 'turn/completed', 'thread/status/changed', 'thread/tokenUsage/updated'], ({ method, params }) => {
+    if (method !== 'thread/tokenUsage/updated') queueMicrotask(reportActivity);
+    if (method === 'turn/completed' || method === 'thread/status/changed') return;
     const { threadId, tokenUsage } = params;
     const c = manager.getConversation(threadId);
     if (method === 'turn/started') {

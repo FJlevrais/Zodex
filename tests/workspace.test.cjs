@@ -4,7 +4,58 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { execFileSync } = require('node:child_process');
 const { createHash } = require('node:crypto');
-const { snapshot, repository, releaseInfo, download, closeHandler } = require('../app/.vite/build/workspace.cjs');
+const { snapshot, repository, releaseInfo, download, closeHandler, taskbar, windowsShellEnv } = require('../app/.vite/build/workspace.cjs');
+
+test('Windows shell environment normalizes Path and respects an explicit npm cache', () => {
+  const result = windowsShellEnv({ Path:'tools', TEMP:'temp', unrelated:'value' });
+  assert.deepEqual(result, { PATH:'tools', TEMP:'temp', unrelated:'value', npm_config_cache:path.join('temp', 'zodex-npm-cache') });
+  assert.deepEqual(windowsShellEnv({ PATH:'new', Path:'old', TEMP:'temp', NPM_CONFIG_CACHE:'custom' }),
+    { PATH:'new', TEMP:'temp', NPM_CONFIG_CACHE:'custom' });
+});
+
+test('subagent turn notifications survive an empty rollout during startup', async () => {
+  const { readReceiver, deferReceiverEvent, flushReceiverEvents } = await import('../app/webview/assets/thread-startup.mjs');
+  const id = 'child', events = [], thread = {id};
+  let reads = 0;
+  const store = {
+    conversations:new Map(), threadsById:new Map(), pendingCollabThreadReads:new Set([id]),
+    params:{ isConversationArchiving:()=>false },
+    async readThread() { if (++reads === 1) throw Error('rollout at path is empty'); return {thread}; }
+  };
+  const manager = { threadStore:store, onNotification:(...args)=>events.push(args) };
+  assert.equal(deferReceiverEvent(manager, 'turn/started', {threadId:id}), true);
+  assert.equal(await readReceiver(store, id, async()=>{}), thread);
+  store.conversations.set(id, thread);
+  flushReceiverEvents(store, id);
+  assert.deepEqual(events, [['turn/started', {threadId:id}]]);
+  assert.equal(await readReceiver(store, id, async()=>{}), null);
+  assert.equal(reads, 2);
+});
+
+test('taskbar animates only active windows and hands off to completion notifications', async t => {
+  const frames = [], icons = [];
+  const spinner = taskbar({ createFromBitmap(bitmap) { frames.push(bitmap); return bitmap; } });
+  const win = { isDestroyed:()=>false, setProgressBar(){}, setOverlayIcon:image=>icons.push(image) };
+  t.after(() => spinner.stop(win));
+  spinner.start(win);
+  spinner.start(win);
+  assert.equal(icons.length, 1);
+  await new Promise(resolve => setTimeout(resolve, 110));
+  assert.notDeepEqual(icons[0], icons[1]);
+  assert.ok(icons.length > 1);
+  spinner.notice(win, () => icons.push('done'));
+  assert.notEqual(icons.at(-1), 'done');
+  spinner.stop(win);
+  assert.equal(icons.at(-1), 'done');
+  const count = frames.length;
+  spinner.start(win);
+  spinner.stop(win);
+  assert.equal(frames.length, count);
+  assert.equal(icons.at(-1), null);
+  const stopped = icons.length;
+  await new Promise(resolve => setTimeout(resolve, 110));
+  assert.equal(icons.length, stopped);
+});
 const metrics = import('../app/webview/assets/metrics.mjs');
 
 function temp(t) {

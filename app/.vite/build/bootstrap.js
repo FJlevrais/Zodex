@@ -10,6 +10,15 @@
     var dir = path.join(os.homedir(), '.zodex');
     try { fs.mkdirSync(dir, { recursive: true }); } catch (e) {}
     try { process.env.CODEX_HOME = dir; } catch (e) {}
+    // First launch reads the attachment index before any files are pasted.
+    try {
+      const attachments = path.join(dir, 'attachments');
+      fs.mkdirSync(attachments, { recursive: true });
+      fs.writeFileSync(path.join(attachments, 'pasted-text-attachments.json'),
+        JSON.stringify({ attachmentPaths: [], pendingRemovalPaths: [], textExcerptsByPath: {} }), { flag: 'wx' });
+    } catch (error) {
+      if (error.code !== 'EEXIST') console.error('Cannot initialize attachment index', error);
+    }
     var zodexUserData = '';
     try { zodexUserData = path.join(process.env.APPDATA || path.join(os.homedir(), 'AppData', 'Roaming'), 'Zodex'); } catch (e) {}
     try { process.env.CODEX_ELECTRON_USER_DATA_PATH = zodexUserData; } catch (e) {}
@@ -432,27 +441,30 @@ function skyNotify({kind,model,effort,title,audio}) {
     activeEffort=({low:'Low',medium:'Medium',high:'High',xhigh:'Extra High',max:'Max'})[effort]||'';
     discord.apply(readSettings());
   }
-  if(kind==='model')return;
+  if(kind==='model'||kind==='working')return;
   if(audio===true&&Object.hasOwn(skySounds,kind))playSkyAlert(kind);
-  const win=BrowserWindow.getAllWindows().find(window=>!window.isDestroyed()&&window.isVisible()&&window.getTitle().toLowerCase().match(/codex|zodex/))||BrowserWindow.getAllWindows().find(window=>window.isMinimized());
+  const win=BrowserWindow.getAllWindows().find(window=>globalThis.zodexSpinner?.has(window))||BrowserWindow.getAllWindows().find(window=>!window.isDestroyed()&&window.isVisible()&&window.getTitle().toLowerCase().match(/codex|zodex/))||BrowserWindow.getAllWindows().find(window=>window.isMinimized());
   if(!win)return;
   clearTimeout(skyTimer);
-  const clear=()=>{if(!win.isDestroyed()){win.setProgressBar(-1);win.setOverlayIcon(null,'')}};
+  const spinner=globalThis.zodexSpinner;
+  const clear=()=>{spinner?.dismiss(win);if(!win.isDestroyed()&&!spinner?.has(win)){win.setProgressBar(-1);win.setOverlayIcon(null,'')}};
   clear();
   if(kind==='idle')return;
-  const color={working:[56,146,255],question:[255,207,54],error:[255,102,128],done:[70,205,135]}[kind];
+  const color={question:[255,207,54],error:[255,102,128],done:[70,205,135]}[kind];
   const bitmap=Buffer.alloc(32*32*4);
   for(let row=0;row<32;row++)for(let col=0;col<32;col++){
-    const badge=kind!=='working'&&Math.hypot(col-23,row-8)<8;
+    const badge=Math.hypot(col-23,row-8)<8;
     const mark=badge&&((col>=22&&col<=24&&row>=4&&row<=12)||(row===5&&col===21));
     if(badge||(row>=27&&row<=30&&col>=2&&col<=29)){
       const [red,green,blue]=mark?[255,255,255]:badge?[214,57,43]:color;
       bitmap.set([blue,green,red,255],(row*32+col)*4);
     }
   }
-  win.setOverlayIcon(nativeImage.createFromBitmap(bitmap,{width:32,height:32}),titles[kind]);
-  if(kind==='working')return;
-  win.setProgressBar(1,{mode:kind==='error'?'error':kind==='question'?'paused':'normal'});
+  const display=()=>{
+    win.setOverlayIcon(nativeImage.createFromBitmap(bitmap,{width:32,height:32}),titles[kind]);
+    win.setProgressBar(1,{mode:kind==='error'?'error':kind==='question'?'paused':'normal'});
+  };
+  if(spinner)spinner.notice(win,display);else display();
   if(!win.isFocused()&&Notification.isSupported()){
     const notice=new Notification({title:typeof title==='string'&&title.trim()?title.replace(/\s+/g,' ').trim().slice(0,90):'Codex',body:titles[kind],silent:true});
     notice.on('click',()=>{if(!win.isDestroyed()){win.show();win.focus()}});notice.show();
