@@ -8,15 +8,20 @@ import android.widget.*;
 import java.io.ByteArrayInputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.HashMap;
+import java.util.concurrent.Semaphore;
 import org.json.JSONObject;
 
 // A separate origin and WebView per preview. Project JavaScript never gets the Phone bridge.
 final class SiteBrowser extends LinearLayout {
+    // Queue WebView subresources fairly across previews. Leave two PC transfer slots free.
+    private static final Semaphore transfers=new Semaphore(2,true);
     final WebView page;
+    final Connection pc;
     final Main main;
     volatile boolean closed;
-    SiteBrowser(Main main,Connection pc,String chat){
+    SiteBrowser(Main main,Connection source,String chat){
         super(main);this.main=main;setOrientation(VERTICAL);setBackgroundColor(0xff18191b);
+        pc=new Connection(source);
         LinearLayout bar=new LinearLayout(main);bar.setGravity(Gravity.CENTER_VERTICAL);addView(bar);
         page=new WebView(main);
         Button back=control(bar,"‹","Back",this::back);
@@ -40,14 +45,23 @@ final class SiteBrowser extends LinearLayout {
             boolean local(Uri uri){return "https".equals(uri.getScheme())&&host.equals(uri.getAuthority());}
             @Override public boolean shouldOverrideUrlLoading(WebView v,WebResourceRequest r){return !local(r.getUrl());}
             @Override public void onPageFinished(WebView v,String url){
+                if(closed)return;
                 label.setText(v.getTitle()==null?Uri.parse(url).getPath():v.getTitle());
                 forward.setEnabled(v.canGoForward());back.setContentDescription(v.canGoBack()?"Back":"Back to chat");
+            }
+            @Override public boolean onRenderProcessGone(WebView v,RenderProcessGoneDetail detail){
+                if(main.site==SiteBrowser.this){main.closeSite();main.notice("Preview closed unexpectedly.");}
+                return true;
             }
             @Override public WebResourceResponse shouldInterceptRequest(WebView v,WebResourceRequest r){
                 Uri uri=r.getUrl();
                 if(closed||!local(uri)||!"GET".equals(r.getMethod()))return unavailable();
+                try{transfers.acquire();}
+                catch(InterruptedException interrupted){Thread.currentThread().interrupt();return unavailable();}
                 try{
+                    if(closed)return unavailable();
                     JSONObject asset=pc.post("preview",new JSONObject().put("id",chat).put("path",uri.getPath()));
+                    if(closed)return unavailable();
                     String mime=asset.getString("mime");
                     HashMap<String,String> headers=new HashMap<>();headers.put("Cache-Control","no-store");
                     headers.put("X-Content-Type-Options","nosniff");
@@ -57,7 +71,7 @@ final class SiteBrowser extends LinearLayout {
                 }catch(Exception e){
                     if(r.isForMainFrame())main.ui.post(()->{if(!closed)main.notice(e.getMessage());});
                     return unavailable();
-                }
+                }finally{transfers.release();}
             }
         });
         page.loadUrl("https://"+host+"/");
@@ -72,5 +86,5 @@ final class SiteBrowser extends LinearLayout {
             "Preview unavailable. Check PC sharing and build an index.html, then refresh.".getBytes(StandardCharsets.UTF_8)));
     }
     void back(){if(page.canGoBack())page.goBack();else main.closeSite();}
-    void dispose(){closed=true;page.stopLoading();removeView(page);page.destroy();}
+    void dispose(){if(closed)return;closed=true;pc.close();removeView(page);page.destroy();}
 }

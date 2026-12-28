@@ -13,6 +13,8 @@ Android automatically follows the active desktop palette, including light, dark 
 
 ## Chat activity and browser previews
 
+Android 1.11 introduces an opt-in [release candidate](https://github.com/FJlevrais/Zodex/releases/tag/android-13-rc). Update the PC too for compact background polling and duplicate-send protection. If a reply is lost, retry the same message in the same session. The PC stores the last 32 request receipts per chat across restarts. After restarting the phone app, check the conversation before resending. See [rollout and capacity checks](ANDROID-ROLLOUT.md).
+
 Tap **Tools used** in a conversation, then a tool row to see its input, output and status. Shell commands include the working folder, exit code and duration when reported. Build chats show running tools and retain recent results across follow-ups. Older phone tasks may only have tool names. Desktop history includes supported recorded calls. Commands and output are shortened, common credential patterns are masked, and only recent activity is retained. Tool details in desktop history are visible to paired phones; Build details are restricted to the initiating phone.
 
 On the PC, **Mobile chats** in the sidebar shows the three most recent phone builds and synced text chats. Click a title to see the messages and project folder, or the heading for the full list. The list updates without switching your desktop tab. Phone-only archiving does not remove the chat from the PC. Replies to existing native desktop conversations remain under **Workspace → Sync**.

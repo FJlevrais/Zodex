@@ -441,12 +441,47 @@ function createSync({ dir, answer, builds=path.join(dir,'builds'), browser=async
   const pending = new Set();
   const jobs=new Map();
   const chats = new Map();
+  const receipts=new Map(),inFlight=new Map();
+  let storageWarning='';
+  // Store a retry receipt in the same atomic write as the prompt. No prompt text,
+  // device token or result is duplicated. Keep only the latest 32 per chat.
+  function remember(c){
+    for(const r of chats.get(c.id)?.receipts||[])receipts.delete(r.key);
+    for(const r of c.receipts||[])receipts.set(r.key,{id:c.id,digest:r.digest});
+    chats.set(c.id,c);
+  }
+  function record(c,receipt){
+    if(receipt)c.receipts=[...(c.receipts||[]).slice(-31),receipt];
+    return c;
+  }
+  async function submit(url,body,device){
+    const run=receipt=>url==='/task'?startTask(device,body,receipt):send(body,receipt,device);
+    if(body.requestId===undefined)return run();
+    if(typeof body.requestId!=='string'||!/^[a-f0-9]{32}$/.test(body.requestId))fail('Invalid request identifier.');
+    const key=hash(device.id+':'+body.requestId);
+    const digest=hash(JSON.stringify([url,body.id,body.from,body.text,body.revision,body.grant,body.model,body.effort]));
+    const prior=receipts.get(key)||inFlight.get(key);
+    if(prior){
+      if(prior.digest!==digest)fail('This request has changed. Send it again.',409);
+      if(prior.promise)return prior.promise;
+      if(url==='/task'&&(!device.grant||device.grant!==body.grant))fail('Project sharing ended.',403);
+      if(chats.get(prior.id)?.desktop)await refreshHistory();
+      return get(prior.id,device,body.details===true);
+    }
+    const promise=run({key,digest});
+    inFlight.set(key,{digest,promise});
+    try{return await promise;}finally{inFlight.delete(key);}
+  }
   const history=desktopHistory(dir);
   let native=new Map();
   async function refreshHistory(force=false){native=await history(force);}
   function conversation(key){
     const c=chats.get(key),source=native.get(key);
-    if(!source)return c?.desktop?undefined:c;
+    if(!source){
+      if(!c||c.desktop)return;
+      const {receipts,...visible}=c;
+      return visible;
+    }
     const {images,toolLog,...base}=source;
     return {...base,context:c?.contextAt>base.updated?c.context:base.context,updated:Math.max(base.updated,c?.updated||0),files:[...base.files,...c?.files||[]],
       messages:[...base.messages,...c?.messages||[]].sort((a,b)=>a.at-b.at)};
@@ -488,7 +523,7 @@ function createSync({ dir, answer, builds=path.join(dir,'builds'), browser=async
   const save = (file, value) => {
     try {
       fs.mkdirSync(root, {recursive:true});
-      fs.writeFileSync(file + '.next', JSON.stringify(value), {mode:0o600});
+      fs.writeFileSync(file + '.next', JSON.stringify(value), {mode:0o600,flush:true});
       fs.renameSync(file + '.next', file);
     } catch(e) {
       fail(e.code==='ENOSPC'?'PC disk full. Free space and retry.':'Cannot save on PC. Check write access to the Zodex mobile folder.',500);
@@ -498,22 +533,34 @@ function createSync({ dir, answer, builds=path.join(dir,'builds'), browser=async
   const put = c => {
     if (JSON.stringify(c).length > 750000) fail('This conversation is full. Start a new chat.');
     save(path.join(root, c.id + '.json'), c);
-    chats.set(c.id, c);
+    remember(c);
   };
   if (fs.existsSync(accountFile)) {
-    account = JSON.parse(fs.readFileSync(accountFile, 'utf8'));
+    try{
+      const saved=JSON.parse(fs.readFileSync(accountFile,'utf8'));
+      if(!Array.isArray(saved.devices)||!saved.devices.every(d=>d&&typeof d.id==='string'&&typeof d.hash==='string'&&(!d.archived||Array.isArray(d.archived)))||typeof saved.key!=='string'||typeof saved.cert!=='string')throw Error();
+      account=saved;
+    }catch{
+      storageWarning='Cannot read mobile/account.json. Restore the account file and restart Zodex.';
+    }
     for (const file of fs.readdirSync(root).filter(f => /^[a-f0-9-]{36}\.json$/.test(f))) {
-      const c = JSON.parse(fs.readFileSync(path.join(root, file), 'utf8'));
-      if (file === c.id + '.json') chats.set(c.id, c);
+      try{
+        const c=JSON.parse(fs.readFileSync(path.join(root,file),'utf8'));
+        if(file!==c.id+'.json'||typeof c.title!=='string'||!Array.isArray(c.messages)||
+           !c.messages.every(m=>typeof m?.content==='string'&&['user','assistant'].includes(m.role))||
+           ![c.files,c.receipts,c.toolLog,c.tools].every(a=>a==null||Array.isArray(a)&&a.every(Boolean)))throw Error();
+        remember(c);
+      }catch{storageWarning||='Some mobile chats could not be read. Their files were left in the mobile folder.';}
     }
   }
   function list(device) {
     const summaries=[];
+    const archived=device?.archived&&new Set(device.archived);
     for(const id of new Set([...chats.keys(),...native.keys()])){
       const source=native.get(id),local=chats.get(id),c=source||local;
       if((!source&&local?.desktop)||(device&&c.owner&&c.owner!==device.id))continue;
       const job=jobs.get(id);
-      summaries.push({id,title:c.title,project:c.project,desktop:c.desktop,archived:device?.archived?.includes(id),updated:Math.max(c.updated,local?.updated||0),
+      summaries.push({id,title:c.title,project:c.project,desktop:c.desktop,archived:archived?.has(id),updated:Math.max(c.updated,local?.updated||0),
         fileCount:(source?.files.length||0)+(local?.files?.length||0),revision:(source?.messages.length||0)+(local?.messages.length||0),
         working:pending.has(id),review:job?.reviews.values().next().value?.data.key,tools:job?.tools.length});
     }
@@ -542,7 +589,7 @@ function createSync({ dir, answer, builds=path.join(dir,'builds'), browser=async
   function cancelJobs(deviceId) {
     for(const job of jobs.values())if(!deviceId || job.device===deviceId)job.controller.abort();
   }
-  function startTask(device,{id:key,text,revision,grant,model,effort,from,details}) {
+  function startTask(device,{id:key,text,revision,grant,model,effort,from,details},receipt) {
     if(!device.folder || !device.grant || grant!==device.grant)fail('Choose a project for this phone in Workspace → Sync, then refresh.',403);
     if(!fs.statSync(device.folder,{throwIfNoEntry:false})?.isDirectory())fail('Project unavailable. Choose a folder again on the PC.',409);
     if(typeof text!=='string' || !text.trim() || text.length>16000)fail('Enter 1–16,000 characters.');
@@ -569,7 +616,7 @@ function createSync({ dir, answer, builds=path.join(dir,'builds'), browser=async
     trimTools(previous,90000);
     const turn={...c,tools:undefined,toolLog:previous,agents:[],context:undefined,messages:[...c.messages,{role:'user',content:text.trim()}],updated:Date.now()};
     if(JSON.stringify(turn).length>600000)fail('Start a new PC task. This conversation is full.');
-    put(turn);
+    put(record(turn,receipt));
     const controller=new AbortController();
     const reviews=new Map(),tools=previous.slice();
     function progress(key,detail){
@@ -616,9 +663,11 @@ function createSync({ dir, answer, builds=path.join(dir,'builds'), browser=async
     })();
     return get(c.id,device,details===true);
   }
-  async function send({id:key, text, revision, model, effort}) {
+  async function send({id:key, text, revision, model, effort},receipt,device) {
     if (typeof text !== 'string' || !text.trim() || text.length > 16000) fail('Enter 1–16,000 characters.');
     if(key&&(!chats.has(key)||chats.get(key).desktop))await refreshHistory(true);
+    const checkDevice=()=>{if(device&&!account.devices.some(d=>d.id===device.id))fail('Pair this device again.',401);};
+    checkDevice();
     const c = key ? conversation(key) : {id:id(), title:text.trim().slice(0,75), messages:[]};
     if (c?.owner) fail('Continue this PC task from its paired phone.',403);
     if (!c || c.messages.length !== revision || pending.has(c.id)) fail('Chat changed. Refresh before sending.',409);
@@ -632,10 +681,11 @@ function createSync({ dir, answer, builds=path.join(dir,'builds'), browser=async
       let context;
       try { content = await answer(messages,{model,effort,usage:(used,capacity)=>{context=usage(used,capacity)}}); }
       catch (err) { if (err.status === 502) throw err; fail('Could not reach the desktop AI provider.',502); }
+      checkDevice();
       const local=chats.get(c.id)||{id:c.id,title:c.title,desktop:c.desktop,messages:[]};
       const next = {...local, messages:[...local.messages,user,{role:'assistant',content,at:Date.now()}], updated:Date.now()};
       if(context){next.context=context;next.contextAt=next.updated;}
-      put(next);
+      put(record(next,receipt));
       return conversation(c.id)??{...c,messages:[...c.messages,user,next.messages.at(-1)],updated:next.updated};
     } finally { pending.delete(c.id); }
   }
@@ -649,7 +699,8 @@ function createSync({ dir, answer, builds=path.join(dir,'builds'), browser=async
       update({...account, devices:[...account.devices,device]});
       return {token, name:account.name};
     }
-    const device = /^Bearer [a-f0-9]{64}$/.test(auth) && account.devices.find(d => d.hash === hash(auth.slice(7)));
+    const digest=/^Bearer [a-f0-9]{64}$/.test(auth)&&hash(auth.slice(7));
+    let device=digest&&account.devices.find(d=>d.hash===digest);
     if (!device) fail('Pair this device again.',401);
     if(url==='/preview'){
       const chat=chats.get(body.id);
@@ -663,9 +714,16 @@ function createSync({ dir, answer, builds=path.join(dir,'builds'), browser=async
       if(!account.devices.some(d=>d.id===device.id&&d.browser))fail('Browser sharing ended.',403);
       return result;
     }
-    if(['/list','/chat','/attach','/file','/archive'].includes(url)){
+    if(url==='/list'&&body.tasksOnly===true){
+      // Background notifications need only this phone's active jobs, never history.
+      const active=[];
+      for(const [id,job] of jobs)if(job.device===device.id)active.push({id,project:chats.get(id).project,working:true,review:job.reviews.values().next().value?.data.key});
+      return {chats:active};
+    }
+    if(url==='/list'||(['/chat','/attach','/file','/archive'].includes(url)&&body.id&&(!chats.has(body.id)||chats.get(body.id).desktop))){
       await refreshHistory();
-      if(!account.devices.some(d=>d.id===device.id))fail('Pair this device again.',401);
+      device=account.devices.find(d=>d.hash===digest);
+      if(!device)fail('Pair this device again.',401);
     }
     if(url==='/archive'){
       get(body.id,device);
@@ -679,9 +737,14 @@ function createSync({ dir, answer, builds=path.join(dir,'builds'), browser=async
     if(url==='/attach')return attach(body,device);
     if(url==='/file')return download(body,device);
     if (url === '/live') fail('Window control was retired. Update Zodex Android to 1.4 or newer.',410);
-    if (url === '/list') return list(device);
+    if(url==='/list'){
+      const result=list(device);
+      if(typeof body.version!=='string')return result;
+      const version=hash(JSON.stringify(result));
+      return version===body.version?{unchanged:true}:{...result,version};
+    }
     if (url === '/chat') return get(body.id,device,body.details===true);
-    if (url === '/task') return startTask(device,body);
+    if (url === '/task'||url==='/send') return submit(url,body,device);
     if (url === '/review') {
       const job=jobs.get(body.id);
       const entry=job?.reviews.entries().next().value;
@@ -701,36 +764,78 @@ function createSync({ dir, answer, builds=path.join(dir,'builds'), browser=async
       if(job?.device!==device.id)fail('No active PC task.',409);
       job.controller.abort();return {};
     }
-    if (url === '/send') return send(body);
     if (url === '/logout') { unpair(device.id); return {}; }
     fail('Unknown operation.',404);
   }
-  async function request(req, res) {
-    res.setHeader('Content-Type','application/json');
-    res.setHeader('Cache-Control','no-store');
-    try {
-      if (req.method !== 'POST' || req.headers.origin || req.headers['content-type'] !== 'application/json') fail('JSON POST required.',405);
-      if(req.url==='/attach'&&!account.devices.some(d=>d.hash===hash((req.headers.authorization||'').slice(7))))fail('Pair this device again.',401);
-      const chunks = []; let length = 0;
-      for await (const chunk of req) {
-        if ((length += chunk.length) > (req.url==='/attach'?5600000:100000)) fail('Request too large.',413);
-        chunks.push(chunk);
-      }
-      let body;
-      try { body = JSON.parse(Buffer.concat(chunks).toString()); } catch { fail('Invalid JSON.'); }
-      if (!body || typeof body !== 'object') fail('Invalid request.');
-      res.end(JSON.stringify(await dispatch(req.url, body, req.headers.authorization || '')));
-    } catch (err) {
-      res.writeHead(err.status || 500);
-      res.end(JSON.stringify({error:err.status ? err.message : 'The PC could not complete this request. Check Zodex Sync.'}));
+  const sockets = new Set();
+  const transfers = new Set(['/attach','/file','/preview','/browser']);
+  let active = 0, transferring = 0;
+  async function readBody(req, limit) {
+    const size = Number(req.headers['content-length'] ?? limit);
+    if (size > limit) fail('Request too large.',413);
+    // Keep one bounded allocation even for highly fragmented chunked uploads.
+    const bytes = Buffer.allocUnsafe(size);
+    let length = 0;
+    for await (const chunk of req.iterator({destroyOnReturn:false})) {
+      if (length + chunk.length > size) fail('Request too large.',413);
+      length += chunk.copy(bytes,length);
     }
+    let body;
+    try { body = JSON.parse(bytes.toString('utf8',0,length)); } catch { fail('Invalid JSON.'); }
+    if (!body || typeof body !== 'object') fail('Invalid request.');
+    return body;
+  }
+  async function request(req, res) {
+    const transfer = transfers.has(req.url);
+    const auth = req.headers.authorization || '';
+    req.on('error',()=>res.destroy());
+    res.on('error',()=>res.destroy());
+    const deadline = setTimeout(()=>res.destroy(),req.url==='/send'?150000:90000).unref();
+    res.once('close',()=>clearTimeout(deadline));
+    try {
+      res.setHeader('Content-Type','application/json');
+      res.setHeader('Cache-Control','no-store');
+      if (req.method !== 'POST' || req.headers.origin || req.headers['content-type'] !== 'application/json') fail('JSON POST required.',405);
+      if(req.url==='/attach') {
+        const digest = /^Bearer [a-f0-9]{64}$/.test(auth) && hash(auth.slice(7));
+        if(!digest || !account.devices.some(d=>d.hash===digest)) fail('Pair this device again.',401);
+      }
+      if (active >= 24 || (transfer && transferring >= 4)) {
+        res.setHeader('Retry-After','1');
+        fail('Sync is busy. Retry shortly.',503);
+      }
+      active++;
+      if (transfer) transferring++;
+      // Hold capacity through both dispatch and socket flush, including disconnects.
+      const closed = new Promise(resolve=>res.once('close',resolve));
+      try {
+        const body = await readBody(req,req.url==='/attach'?5600000:100000);
+        if (res.destroyed || req.socket.destroyed) return;
+        const result = await dispatch(req.url,body,auth);
+        if (!res.destroyed) res.end(JSON.stringify(result));
+      } finally {
+        closed.then(()=>{ active--; if (transfer) transferring--; });
+      }
+    } catch (err) {
+      if (res.destroyed || res.headersSent) return res.destroy();
+      if (!req.readableEnded) res.setHeader('Connection','close');
+      const known = Number.isInteger(err?.status) && err.status>=400 && err.status<=599;
+      res.statusCode = known ? err.status : 500;
+      res.end(JSON.stringify({error:known ? err.message : 'The PC could not complete this request. Check Zodex Sync.'}));
+    }
+  }
+  function closeServer(listener) {
+    listener.close();
+    // HTTP connection tracking does not cover incomplete TLS handshakes.
+    for (const socket of sockets) socket.destroy();
   }
   function stop() {
     cancelJobs();
     starting?.abort();
     invite = null;
     tunnel?.close(); tunnel=null;
-    server?.close(); server?.closeAllConnections(); server = null;
+    if (server) closeServer(server);
+    server = null;
   }
   async function start(host, signal) {
     const internet=host==='internet';
@@ -741,27 +846,47 @@ function createSync({ dir, answer, builds=path.join(dir,'builds'), browser=async
     signal.throwIfAborted();
     const next = https.createServer({key,cert:account.cert, minVersion:'TLSv1.2',
       ciphers:'TLS_AES_256_GCM_SHA384:TLS_CHACHA20_POLY1305_SHA256:TLS_AES_128_GCM_SHA256:ECDHE-RSA-AES256-GCM-SHA384:ECDHE-RSA-AES128-GCM-SHA256',
-      handshakeTimeout:10000, requestTimeout:15000, headersTimeout:10000}, request);
-    next.maxConnections = 24;
-    await new Promise((resolve,reject) => { next.once('error',reject); next.listen(internet ? 0 : listenPort, internet ? '127.0.0.1' : host, resolve); });
+      handshakeTimeout:10000, requestTimeout:60000, headersTimeout:10000, connectionsCheckingInterval:1000,
+      maxHeaderSize:16384, keepAliveTimeout:5000}, (req,res)=>{
+        request(req,res).catch(()=>res.destroy());
+      });
+    next.maxConnections = 32;
+    next.maxRequestsPerSocket = 100;
+    next.setTimeout(150000);
+    next.on('connection',socket=>{
+      sockets.add(socket);
+      socket.once('close',()=>sockets.delete(socket));
+    });
+    let failure;
+    function lost(reason) {
+      if (server===next) { stop(); startupError=reason; }
+      else failure=Error(reason);
+    }
+    next.on('error',()=>lost('Sync listener stopped. Check the network and start sharing again.'));
     try {
+      await new Promise((resolve,reject) => {
+        next.once('error',reject);
+        next.listen(internet ? 0 : listenPort, internet ? '127.0.0.1' : host, ()=>{
+          next.off('error',reject);
+          resolve();
+        });
+      });
       signal.throwIfAborted();
       if (internet) {
-        tunnel=await funnel(next.address().port,reason=>{
-          if (server===next) {stop(); startupError=reason;}
-        },signal);
+        tunnel=await funnel(next.address().port,lost,signal);
         signal.throwIfAborted();
       }
+      if (failure) throw failure;
     } catch (e) {
       tunnel?.close(); tunnel=null;
-      next.close(); next.closeAllConnections(); throw e;
+      closeServer(next); throw e;
     }
     server = next; startupError = '';
   }
   function status() {
     const labels = {};
     for (const [label,addrs] of Object.entries(os.networkInterfaces())) for (const addr of addrs) labels[addr.address]=label;
-    return {name:account?.name, canPublish:fs.existsSync(funnelExe), hosts:hosts().map(ip=>({ip,label:labels[ip] || ip})), host:account?.host, online:!!server?.listening, error:startupError,
+    return {name:account?.name, canPublish:fs.existsSync(funnelExe), hosts:hosts().map(ip=>({ip,label:labels[ip] || ip})), host:account?.host, online:!!server?.listening, error:startupError||storageWarning,
       devices:account?.devices.map(({id,name,created,folder,managed,browser}) => ({id,name,created,folder,managed,browser})) || [], ...account && list()};
   }
   async function local(action, input = {}) {
@@ -796,6 +921,7 @@ function createSync({ dir, answer, builds=path.join(dir,'builds'), browser=async
         break;
       }
       case 'enable': {
+        if(!account&&storageWarning)fail(storageWarning,500);
         if (starting || server) fail('Stop sharing before changing the address.');
         starting=new AbortController();
         try {
@@ -829,6 +955,7 @@ function createSync({ dir, answer, builds=path.join(dir,'builds'), browser=async
         if (!chats.has(input.id) || pending.has(input.id)) fail('Chat unavailable or busy.');
         fs.rmSync(path.join(root,input.id+'.json'),{force:true});
         const files=chats.get(input.id).files||[];
+        for(const r of chats.get(input.id).receipts||[])receipts.delete(r.key);
         chats.delete(input.id);
         for(const f of files)discardFile(f.key);
         break;

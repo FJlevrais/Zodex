@@ -18,11 +18,30 @@ import javax.net.ssl.*;
 import org.json.JSONObject;
 
 final class Connection {
+    static final class Unpaired extends IOException {
+        Unpaired(String message){super(message);}
+    }
     static final String KEY = "zodex-sync";
     static final Pattern FUNNEL = Pattern.compile("[a-z0-9-]{1,63}(?:\\.[a-z0-9-]{1,63})+\\.ts\\.net");
     static final Pattern LOCAL = Pattern.compile("127\\.0\\.0\\.1|(?:10\\.[0-9]{1,3}|192\\.168|172\\.(?:1[6-9]|2[0-9]|3[01])|100\\.(?:6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7]))(?:\\.[0-9]{1,3}){2}");
     final String host, pin, token, name;
     private final SSLSocketFactory sockets;
+    private final java.util.Set<HttpsURLConnection> active=new java.util.HashSet<>();
+    private boolean closed;
+
+    // Share TLS configuration, but give each screen its own cancellation scope.
+    Connection(Connection source){
+        host=source.host;pin=source.pin;token=source.token;name=source.name;sockets=source.sockets;
+    }
+    synchronized void close(){
+        closed=true;
+        if(active.isEmpty())return;
+        HttpsURLConnection[] pending=active.toArray(new HttpsURLConnection[0]);
+        active.clear();
+        new Thread(()->{
+            for(HttpsURLConnection request:pending)request.disconnect();
+        },"Zodex disconnect").start();
+    }
 
     Connection(String host, String pin, String token, String name) throws Exception {
         this.host=host; this.pin=pin; this.token=token; this.name=name;
@@ -49,7 +68,10 @@ final class Connection {
         if(stream==null) throw new IOException("No response");
         try(InputStream in=stream; ByteArrayOutputStream out=new ByteArrayOutputStream()){
             byte[] buf=new byte[8192]; int n;
-            while((n=in.read(buf))!=-1){if(out.size()+n>limit) throw new IOException("Response too large"); out.write(buf,0,n);}
+            while((n=in.read(buf))!=-1){
+                if(Thread.currentThread().isInterrupted())throw new InterruptedIOException();
+                if(out.size()+n>limit) throw new IOException("Response too large"); out.write(buf,0,n);
+            }
             return out.toString("UTF-8");
         }
     }
@@ -74,15 +96,30 @@ final class Connection {
         if(!token.isEmpty()) c.setRequestProperty("Authorization","Bearer "+token);
         byte[] bytes=data.toString().getBytes(StandardCharsets.UTF_8);
         c.setFixedLengthStreamingMode(bytes.length);
+        synchronized(this){
+            if(closed||Thread.currentThread().isInterrupted())throw new InterruptedIOException("Request cancelled.");
+            active.add(c);
+        }
         try {
             try(OutputStream out=c.getOutputStream()){out.write(bytes);}
             int status=c.getResponseCode();
-            JSONObject result=new JSONObject(read(status==200?c.getInputStream():c.getErrorStream(),action.equals("preview")?11200000:4000000));
-            if(status!=200) throw new IOException(result.optString("error","Desktop error "+status));
-            return result;
-        } finally {c.disconnect();}
+            if(status!=200){
+                String message="Desktop error "+status;
+                InputStream error=c.getErrorStream();
+                if(error!=null){
+                    try{message=new JSONObject(read(error,65536)).optString("error",message);}
+                    catch(org.json.JSONException ignored){}
+                }
+                if(status==401)throw new Unpaired(message);
+                throw new IOException(message);
+            }
+            return new JSONObject(read(c.getInputStream(),action.equals("preview")?11200000:4000000));
+        } finally {
+            synchronized(this){active.remove(c);}
+            c.disconnect();
+        }
     }
-    private static SecretKey key() throws Exception {
+    private static synchronized SecretKey key() throws Exception {
         KeyStore ks=KeyStore.getInstance("AndroidKeyStore");ks.load(null);
         if(ks.containsAlias(KEY)) return (SecretKey)ks.getKey(KEY,null);
         KeyGenerator gen=KeyGenerator.getInstance("AES","AndroidKeyStore");
@@ -98,11 +135,11 @@ final class Connection {
             .putString("data",Base64.encodeToString(encrypted,2)).commit()) throw new IOException("Could not save pairing.");
     }
     static Connection load(Context ctx) throws Exception {
-        android.content.SharedPreferences prefs=ctx.getSharedPreferences(KEY,0);
-        if(!prefs.contains("data")) return null;
+        java.util.Map<String,?> prefs=ctx.getSharedPreferences(KEY,0).getAll();
+        if(!prefs.containsKey("data")) return null;
         Cipher c=Cipher.getInstance("AES/GCM/NoPadding");
-        c.init(Cipher.DECRYPT_MODE,key(),new GCMParameterSpec(128,Base64.decode(prefs.getString("iv",""),2)));
-        JSONObject data=new JSONObject(new String(c.doFinal(Base64.decode(prefs.getString("data",""),2)),StandardCharsets.UTF_8));
+        c.init(Cipher.DECRYPT_MODE,key(),new GCMParameterSpec(128,Base64.decode((String)prefs.get("iv"),2)));
+        JSONObject data=new JSONObject(new String(c.doFinal(Base64.decode((String)prefs.get("data"),2)),StandardCharsets.UTF_8));
         return new Connection(data.getString("host"),data.getString("pin"),data.getString("token"),data.getString("name"));
     }
 }

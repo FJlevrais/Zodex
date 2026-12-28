@@ -37,12 +37,19 @@ test('pair once, sync across devices, reject stale writes, persist and revoke', 
   assert.equal(first.status,200);
   assert.equal((await post('pair',{code})).status,403);
   const second=await post('pair',{code:(await sync.local('invite')).split('/').pop(),name:'B'});
-  const chat=await post('send',{text:'Hello',revision:0},first.token);
+  const firstSend={text:'Hello',revision:0,requestId:'a'.repeat(32)};
+  const [chat,retry]=await Promise.all([post('send',firstSend,first.token),post('send',firstSend,first.token)]);
+  assert.equal(chat.id,retry.id);
+  assert.equal(chat.receipts,undefined);
+  assert.equal((await post('send',{...firstSend,text:'Changed'},first.token)).status,409);
   const theme={base:'#102030',pane:'#112233',ink:'#ffffff',accent:'#88ccff',glow:'#0000ff',mode:'glass'};
   await sync.local('theme',{...theme,extra:'ignored'});
   await assert.rejects(sync.local('theme',{...theme,base:'url(external)'}));
   assert.equal((await post('theme',theme,first.token)).status,404);
   const catalog=await post('list',{},first.token);
+  const {version}=await post('list',{version:''},first.token);
+  assert.ok(version);
+  assert.deepEqual(await post('list',{version},first.token),{status:200,unchanged:true});
   assert.deepEqual(catalog.theme,theme);
   assert.deepEqual(catalog.models,['one','two']);
   assert.ok(!JSON.stringify(catalog).includes('secret-key'));
@@ -50,6 +57,9 @@ test('pair once, sync across devices, reject stale writes, persist and revoke', 
   assert.equal(chat.messages[1].content,'Reply to Hello');
   assert.equal((await post('list',{},second.token)).chats[0].id,chat.id);
   await sync.local('send',{id:chat.id,text:'Desktop',revision:2});
+  const refreshed=await post('list',{version},first.token);
+  assert.notEqual(refreshed.version,version);
+  assert.equal(refreshed.chats[0].revision,4);
   assert.equal((await post('send',{id:chat.id,text:'Conflict',revision:2},second.token)).status,409);
   const phone=(await sync.local('status')).devices[0];
   assert.equal((await post('live',{type:'layout'},first.token)).status,410);
@@ -71,6 +81,8 @@ test('pair once, sync across devices, reject stale writes, persist and revoke', 
   assert.equal((await post('stop',{id:turn.id},second.token)).status,409);
   const decision=running.review({kind:'Run command',command:'pwd'},42);
   const {review}=await post('chat',{id:turn.id},first.token);
+  assert.deepEqual((await post('list',{tasksOnly:true},first.token)).chats,[{id:turn.id,project:turn.project,working:true,review:review.key}]);
+  assert.deepEqual((await post('list',{tasksOnly:true},second.token)).chats,[]);
   assert.equal(review.command,'pwd');
   const response={id:turn.id,key:review.key,allow:true};
   assert.equal((await post('review',response,second.token)).status,409);
@@ -144,6 +156,7 @@ test('pair once, sync across devices, reject stale writes, persist and revoke', 
   const rollout=path.join(session,'rollout-test.jsonl');
   fs.writeFileSync(rollout,rows.map(row=>JSON.stringify(row)).join('\n')+'\n');
   sync.stop(); sync=createSync(options); await sync.ready;
+  assert.equal((await post('send',firstSend,first.token)).id,chat.id);
   assert.equal((await post('file',file,second.token)).data,data);
   await sync.local('removeFile',file);
   assert.equal((await post('file',file,first.token)).status,404);
@@ -182,7 +195,10 @@ test('pair once, sync across devices, reject stale writes, persist and revoke', 
   assert.ok(!JSON.stringify(state).includes(first.token));
   await sync.local('project',{id:phone.id,managed:true});
   const build={grant:(await post('list',{},first.token)).grant,text:'Hey, please make a good portfolio website',revision:0,folder:'C:\\'};
-  const site=await post('task',{...build,from:chat.id},first.token);
+  const siteRequest={...build,from:chat.id,requestId:'b'.repeat(32)};
+  const site=await post('task',siteRequest,first.token);
+  assert.equal((await post('task',siteRequest,first.token)).id,site.id);
+  assert.equal((await post('task',siteRequest,second.token)).status,403);
   assert.equal(site.status,200);
   assert.equal((await sync.local('mobileChats')).find(c=>c.id===site.id).working,true);
   assert.equal(path.dirname(running.folder),fs.realpathSync(path.join(dir,'builds')));
@@ -198,6 +214,7 @@ test('pair once, sync across devices, reject stale writes, persist and revoke', 
   assert.equal((await preview('/../index.html')).status,404);
   assert.equal((await preview('/missing.png')).status,404);
   running.resolve('Created index.html');
+  assert.equal((await post('task',siteRequest,first.token)).messages.at(-1).content,'Created index.html');
   const follow=await post('task',{...build,id:site.id,text:'Make it blue',revision:site.messages.length+1},first.token);
   assert.equal(follow.location,site.location);
   assert.equal((await sync.local('chat',{id:site.id})).messages.at(-2).content,'Created index.html');
@@ -209,6 +226,7 @@ test('pair once, sync across devices, reject stale writes, persist and revoke', 
   running.resolve('Done');
   await sync.local('project',{id:phone.id});
   assert.equal((await preview('/')).status,403);
+  assert.equal((await post('task',siteRequest,first.token)).status,403);
   assert.equal((await post('task',build,first.token)).status,403);
   await sync.local('remove',{id:state.devices[0].id});
   assert.equal((await post('list',{},first.token)).status,401);
@@ -219,6 +237,25 @@ test('pair once, sync across devices, reject stale writes, persist and revoke', 
   assert.ok((await sync.local('mobileChats')).some(c=>c.id===site.id));
   await sync.local('delete',{id:site.id});
   assert.ok(!(await sync.local('mobileChats')).some(c=>c.id===site.id));
+});
+
+test('damaged sync files do not prevent startup or overwrite pairing data',async t=>{
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'zodex-recovery-'));
+  t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+  const root=path.join(dir,'mobile');fs.mkdirSync(root);
+  const id='12345678-1234-1234-1234-123456789abc';
+  fs.writeFileSync(path.join(root,id+'.json'),JSON.stringify({id,title:'Saved',messages:[],updated:10}));
+  fs.writeFileSync(path.join(root,'a'.repeat(36)+'.json'),'{');
+  const account=path.join(root,'account.json');
+  fs.writeFileSync(account,JSON.stringify({devices:[],cert:'test',key:'test'}));
+  const sync=createSync({dir});
+  assert.match((await sync.local('status')).error,/chats/);
+  assert.equal((await sync.local('chat',{id})).title,'Saved');
+  sync.stop();fs.writeFileSync(account,'{');
+  const damaged=createSync({dir});
+  await assert.rejects(damaged.local('enable',{name:'New'}),/account.json/);
+  assert.equal(fs.readFileSync(account,'utf8'),'{');
+  damaged.stop();
 });
 
 test('Internet sharing preserves identity, stops on relay loss and cancels startup', {skip:process.platform!=='win32'}, async t=>{

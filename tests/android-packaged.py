@@ -1,0 +1,50 @@
+"""Smoke test the signed APK chat asset with a simulated Android bridge."""
+from pathlib import Path
+import sys
+import zipfile
+from playwright.sync_api import sync_playwright
+
+with zipfile.ZipFile(Path(sys.argv[1])) as apk:
+    html = apk.read('assets/chat.html').decode('utf8')
+assert '<!--icons-->' not in html
+with sync_playwright() as pw:
+    browser = pw.chromium.launch()
+    page = browser.new_page(viewport={'width': 360, 'height': 780})
+    page.set_default_timeout(4000)
+    errors = []
+    page.on('pageerror', lambda error: errors.append(str(error)))
+    page.evaluate('''() => {
+      window.attempts=[];
+      const c={id:'test',title:'Portfolio',project:'Site',location:'PC',updated:1,revision:5000};
+      const messages=Array.from({length:c.revision},(_,i)=>({role:i%2?'assistant':'user',content:'Item '+i}));
+      messages[4998].tools=[{type:'commandExecution',input:'test',output:'<img src=x>',status:'completed',exit:0}];
+      window.Phone={preview(id){window.openedSite=id},request(key,route,json){
+        const body=JSON.parse(json);
+        const send=value=>receive(key,JSON.stringify(value));
+        if(route==='list')return send(body.version==='v1'?{unchanged:true}:{name:'PC',version:'v1',grant:'g',project:'Site',chats:[c]});
+        if(route==='task'){
+          attempts.push(body.requestId);
+          if(attempts.length===1)return send({error:'Lost response'});
+        }
+        send({...c,messages});
+      }};
+    }''')
+    page.set_content(html)
+    page.fill('textarea', 'Build a site')
+    page.click('#go')
+    assert page.input_value('textarea') == 'Build a site'
+    page.click('#go')
+    assert page.evaluate('attempts.length===2 && attempts[0]===attempts[1] && /^[a-f0-9]{32}$/.test(attempts[0])')
+    assert page.locator('#thread article').count() == 50
+    page.get_by_text('Show earlier messages').click()
+    assert page.locator('#thread article').count() == 100
+    page.click('.tool-group > summary')
+    page.click('.tool-row > summary')
+    assert page.inner_text('pre.output') == '<img src=x>'
+    page.fill('textarea', 'Follow up')
+    page.click('#site')
+    assert page.evaluate('window.openedSite') == 'test'
+    assert page.input_value('textarea') == 'Follow up'
+    assert not errors, errors
+    browser.close()
+    print('Packaged chat passed: retry, unchanged list, 5,000 messages, tools, preview, draft')
