@@ -70,13 +70,19 @@ function clear(){
 }
 
 async function capture(display,folder){
+  fs.mkdirSync(folder,{recursive:true})
+  const displays=screen.getAllDisplays()
+  const current=displays.find(d=>d.id===display?.id)
+  if(!current)throw Error('The selected display is no longer connected')
   let captureError=null
   try{
     const sources=await desktopCapturer.getSources({types:['screen'],thumbnailSize:{width:1600,height:1200}})
-    const source=sources.find(item=>String(item.display_id)===String(display&&display.id))||(sources.length===1?sources[0]:null)
+    const source=sources.find(item=>String(item.display_id)===String(current.id))||(displays.length===1&&sources.length===1?sources[0]:null)
     if(source&&!source.thumbnail.isEmpty()){
       const file=path.join(folder,`sky-${require('crypto').randomUUID()}.jpg`)
-      fs.writeFileSync(file,source.thumbnail.toJPEG(90),{flag:'wx'})
+      const bytes=source.thumbnail.toJPEG(90)
+      if(!bytes.length)throw Error('Electron returned an empty screenshot')
+      fs.writeFileSync(file,bytes,{flag:'wx'})
       return file
     }
     captureError='desktopCapturer sources='+sources.length+(source?' thumbnail empty':' no match')
@@ -84,11 +90,20 @@ async function capture(display,folder){
   // Fallback: grab the screen with Pillow (works even when Electron's capturer returns nothing).
   const py=process.env.SKY_PYTHON||path.join(process.env.LOCALAPPDATA||'','Programs','Python','Python312','python.exe')
   const file=path.join(folder,`sky-${require('crypto').randomUUID()}.jpg`)
-  const rect=screen.dipToScreenRect(null,display.bounds)
-  const code="import sys\nfrom PIL import ImageGrab\nimg=ImageGrab.grab(bbox=tuple(map(int,sys.argv[2:])),all_screens=True)\nimg.convert('RGB').save(sys.argv[1],'JPEG',quality=90)"
-  await new Promise((resolve,reject)=>{
+  // No BrowserWindow is available for dipToScreenRect during overlay capture.
+  // The primary monitor needs no conversion. For secondary displays sample
+  // an interior point to avoid rounding onto an adjacent monitor at the edge.
+  const region=[]
+  if(current.id!==screen.getPrimaryDisplay().id){
+    const {x,y,width,height}=current.bounds,s=current.scaleFactor||1
+    const center=screen.dipToScreenPoint({x:x+Math.floor(width/2),y:y+Math.floor(height/2)})
+    const left=center.x-Math.round(Math.floor(width/2)*s),top=center.y-Math.round(Math.floor(height/2)*s)
+    region.push(left,top,left+Math.round(width*s),top+Math.round(height*s))
+  }
+  const code="import sys\nfrom PIL import ImageGrab\nbox=tuple(map(int,sys.argv[2:])) or None\nimg=ImageGrab.grab(bbox=box,all_screens=bool(box))\nimg.convert('RGB').save(sys.argv[1],'JPEG',quality=90)"
+  try{await new Promise((resolve,reject)=>{
     let proc
-    try{proc=spawn(fs.existsSync(py)?py:'python',['-I','-c',code,file,...[rect.x,rect.y,rect.x+rect.width,rect.y+rect.height].map(String)],{windowsHide:true})}catch(error){return reject(error)}
+    try{proc=spawn(fs.existsSync(py)?py:'python',['-I','-c',code,file,...region.map(String)],{windowsHide:true,timeout:10000})}catch(error){return reject(error)}
     let errText=''
     proc.stderr.setEncoding('utf8').on('data',chunk=>{errText+=chunk;if(errText.length>2000)errText=errText.slice(-2000)})
     proc.on('error',error=>reject(new Error('Screen capture failed: '+error.message)))
@@ -98,6 +113,11 @@ async function capture(display,folder){
       reject(new Error('Screen capture failed: '+(tail||captureError||('Pillow exit '+codeExit))))
     })
   })
+    if(!fs.statSync(file).size)throw Error('Pillow returned an empty screenshot')
+  }catch(error){
+    fs.rm(file,{force:true},()=>{})
+    throw Error(`${captureError}; ${error.message}`)
+  }
   return file
 }
 

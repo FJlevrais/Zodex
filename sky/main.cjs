@@ -296,7 +296,10 @@ async function answer(bytes,typed='',signal){
           await new Promise(resolve=>setTimeout(resolve,delay))
           if(turn!==generation)return
           try{image=await vision.capture(display,path.join(home,'voice'));if(image)break}
-          catch(error){if(delay===240)throw error}
+          catch(error){
+            report('capture '+String(error.message||error).replace(/[\r\n]+/g,' ').slice(0,350))
+            if(delay===240)throw error
+          }
         }
         if(!image)throw Error(failure)
       }
@@ -379,7 +382,8 @@ async function answer(bytes,typed='',signal){
     report('answer '+String(reply||failure).slice(0,160))
     if(hidden&&!overlay.isDestroyed())overlay.showInactive()
     show('answer',reply||failure)
-  }catch{
+  }catch(error){
+    if(failure==='Could not capture screen')report('screen stage '+String(error.stack||error).split('\n').slice(0,2).join(' ').slice(0,450))
     if(turn===generation){overlay.showInactive();show('answer',failure)}
   }finally{if(turn===generation&&!keepPointer)vision.clear();if(image)fs.rm(image,{force:true,maxRetries:3},()=>{})}
 }

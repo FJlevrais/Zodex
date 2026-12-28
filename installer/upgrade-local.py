@@ -36,7 +36,8 @@ def main():
     known_assets = {
         'actions.py': 'e0680aaf4d1e886043455d4cc9fb4df8eedf16696cb6b931c531976446363a1f',
         'plan.cjs': 'a9de22fd3ae2c64f727dea1a5678bef94063483557d0d7a60f64cfc9d1c160b2',
-        'vision.cjs': '64b407eed7b7e60b736dcdb31fb9210b2c3678d3adf4f0e0022aabc5ccaa8b84',
+        'vision.cjs': ('64b407eed7b7e60b736dcdb31fb9210b2c3678d3adf4f0e0022aabc5ccaa8b84',
+                       '5fe077285aa4b50df989426aad4e778d4eb3a27ea382c236b6d35111e5def2b0'),
     }
     assets = []
     for name in SKY:
@@ -45,7 +46,8 @@ def main():
         path = resources / 'sky' / name
         before, after = path.read_bytes(), (ROOT / 'sky' / name).read_bytes()
         if before != after:
-            if digest(before) != known_assets.get(name):
+            known = known_assets.get(name, ())
+            if digest(before) not in ((known,) if isinstance(known, str) else known):
                 raise SystemExit('Incompatible Skydive file: ' + name)
             assets.append((path, before, after))
     updated = rebuild(original)
