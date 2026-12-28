@@ -66,6 +66,28 @@ public final class Main extends Activity {
         });
         Connection c=account;
         view.addJavascriptInterface(new Object(){
+            @JavascriptInterface public String palette(){return getSharedPreferences(Connection.KEY,0).getString("palette","null");}
+            @JavascriptInterface public void theme(String json){
+                if(json.length()>512)return;
+                try{
+                    JSONObject theme=new JSONObject(json);
+                    int base=android.graphics.Color.parseColor(theme.getString("base"));
+                    int pane=android.graphics.Color.parseColor(theme.getString("pane"));
+                    int top=theme.getString("mode").equals("flat")?base:pane;
+                    ui.post(()->{
+                        if(web!=view)return;
+                        getSharedPreferences(Connection.KEY,0).edit().putString("palette",json).apply();
+                        root.setBackground(new android.graphics.drawable.GradientDrawable(android.graphics.drawable.GradientDrawable.Orientation.TOP_BOTTOM,new int[]{top,base}));
+                        view.setBackgroundColor(base);
+                        Window window=getWindow();window.setStatusBarColor(top);window.setNavigationBarColor(base);
+                        int status=View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR,nav=View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
+                        View decor=window.getDecorView();int flags=decor.getSystemUiVisibility()&~(status|nav);
+                        if(android.graphics.Color.luminance(top)>.4)flags|=status;
+                        if(android.graphics.Color.luminance(base)>.4)flags|=nav;
+                        decor.setSystemUiVisibility(flags);
+                    });
+                }catch(Exception ignored){}
+            }
             @JavascriptInterface public void settings(){ui.post(()->{if(web==view)menu();});}
             @JavascriptInterface public void closeApp(){ui.post(()->{if(web==view)moveTaskToBack(true);});}
             @JavascriptInterface public void dictate(){ui.post(()->{

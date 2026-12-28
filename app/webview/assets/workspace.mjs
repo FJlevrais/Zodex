@@ -315,7 +315,26 @@ const launcher = button('Workspace', () => openTab('Agents'));
 launcher.id = 'zx-launch';
 const meter = button('', () => openTab('Usage'));
 meter.id = 'zx-meter';
+let sentPalette='';
+function syncPalette(){
+  if(!desktop?.mobile || document.documentElement.matches('.compact-window'))return;
+  const style=getComputedStyle(document.documentElement),name=localStorage.getItem('sky-theme')||'Default';
+  const dark=document.documentElement.classList.contains('electron-dark')||style.colorScheme==='dark';
+  const pick=(key,fallback)=>style.getPropertyValue(key).trim()||fallback;
+  const base=pick('--bg-canvas',pick('--color-token-main-surface-primary',dark?'#171717':'#ffffff'));
+  const colors=[base,pick('--zy-pane',pick('--vscode-sideBar-background',base)),pick('--text-primary',pick('--color-token-foreground',dark?'#fafafa':'#181818')),pick('--accent',pick('--color-accent-blue','#3580dc')),pick('--zy-glow',base)];
+  const signature=JSON.stringify([name,...colors]);if(signature===sentPalette)return;
+  const ctx=document.createElement('canvas').getContext('2d');
+  const [canvas,pane,ink,accent,glow]=colors.map(value=>{
+    ctx.clearRect(0,0,1,1);ctx.fillStyle=value;ctx.fillRect(0,0,1,1);
+    return '#'+Array.from(ctx.getImageData(0,0,1,1).data.slice(0,3),n=>n.toString(16).padStart(2,'0')).join('');
+  });
+  const mode=name.startsWith('Liquid Glass')?'glass':name==='Aurora Mesh'?'mesh':['Default','Editorial Paper'].includes(name)?'flat':'gradient';
+  sentPalette=signature;
+  mobile('theme',{base:canvas,pane,ink,accent,glow,mode}).catch(()=>{sentPalette=''});
+}
 function tick() {
+  syncPalette();
   if (window.zyloLocalManager && manager !== window.zyloLocalManager) connect(window.zyloLocalManager);
   reportActivity();
   const row = document.getElementById('zylo-account-row');

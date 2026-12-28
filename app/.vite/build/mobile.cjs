@@ -82,11 +82,28 @@ async function reply(settings, messages, options={}) {
   const chat = wireApi === 'chat';
   const response = await fetch(baseUrl + (chat ? '/chat/completions' : '/responses'), {
     method:'POST', redirect:'error', signal:AbortSignal.timeout(120000),
-    headers:{ 'Content-Type':'application/json', ...(apiKey && {Authorization:'Bearer ' + apiKey}), ...(userAgent && {'User-Agent':userAgent}) },
-    body:JSON.stringify({ model, stream:false, ...(chat ? { messages, reasoning_effort:effort } : { input:messages, store:false, reasoning:effort?{effort}:undefined }) })
+    headers:{ 'Content-Type':'application/json', ...(!chat && {Accept:'text/event-stream'}), ...(apiKey && {Authorization:'Bearer ' + apiKey}), ...(userAgent && {'User-Agent':userAgent}) },
+    body:JSON.stringify({ model, stream:!chat, ...(chat ? { messages, reasoning_effort:effort } : {
+      instructions:'You are Zodex, a helpful assistant. This is a text-only chat without project tools.',
+      input:messages.map(({role,content})=>({type:'message',role,content:[{type:role==='assistant'?'output_text':'input_text',text:content}]})),
+      store:false, reasoning:effort?{effort}:undefined }) })
   });
   if (!response.ok) fail('Provider returned HTTP ' + response.status + '. Check desktop provider settings.', 502);
-  const data = await response.json();
+  let data;
+  if(!chat && response.headers.get('content-type')?.includes('text/event-stream')){
+    let output='';
+    const lines=require('node:readline').createInterface({input:require('node:stream').Readable.fromWeb(response.body)});
+    for await(const line of lines){
+      if(!line.startsWith('data:'))continue;
+      const raw=line.slice(5).trim();if(!raw||raw==='[DONE]')continue;
+      const event=JSON.parse(raw);
+      if(event.type==='response.output_text.delta')output+=event.delta;
+      if(event.type==='response.completed'){data=event.response||{};break;}
+      if(['error','response.failed','response.incomplete'].includes(event.type))break;
+    }
+    if(!data)fail('The provider interrupted the reply. Please retry.',502);
+    if(output)data.output_text=output;
+  }else data=await response.json();
   const text = chat ? data.choices?.[0]?.message?.content : data.output_text || data.output?.flatMap(i => i.type === 'message' ? i.content : []).map(c => c.text).join('\n');
   if (typeof text !== 'string' || !text.trim()) fail('The provider returned no text.', 502);
   return text;
@@ -164,7 +181,7 @@ function runTask({dir, folder, messages, signal, model, effort, review, progress
 function createSync({ dir, answer, settings=()=>({}), hosts = addresses, listenPort = port, funnel = openFunnel, task = runTask }) {
   const root = path.join(dir, 'mobile');
   const accountFile = path.join(root, 'account.json');
-  let account, server, invite, tunnel, startupError = '', starting;
+  let account, server, invite, tunnel, startupError = '', starting, theme;
   const pending = new Set();
   const jobs=new Map();
   const chats = new Map();
@@ -191,7 +208,7 @@ function createSync({ dir, answer, settings=()=>({}), hosts = addresses, listenP
     }
   }
   function list(device) {
-    return { name:account.name, ...(device?preferences(settings):{}), project:device?.folder && path.basename(device.folder), grant:device?.grant,
+    return { name:account.name, theme, ...(device?preferences(settings):{}), project:device?.folder && path.basename(device.folder), grant:device?.grant,
       chats:[...chats.values()].filter(c=>!device || !c.owner || c.owner===device.id).map(({id,title,updated,messages,project}) =>
       ({id,title,updated,project,revision:messages.length,working:pending.has(id),review:jobs.get(id)?.reviews.values().next().value?.data.key,tools:jobs.get(id)?.tools.length})).sort((a,b) => b.updated-a.updated) };
   }
@@ -355,6 +372,12 @@ function createSync({ dir, answer, settings=()=>({}), hosts = addresses, listenP
       devices:account?.devices.map(({id,name,created,folder}) => ({id,name,created,folder})) || [], ...account && list()};
   }
   async function local(action, input = {}) {
+    if(action==='theme'){
+      const {base,pane,ink,accent,glow,mode}=input;
+      if(![base,pane,ink,accent,glow].every(v=>typeof v==='string'&&/^#[0-9a-f]{6}$/i.test(v)) ||
+         !['flat','glass','mesh','gradient'].includes(mode))fail('Invalid theme.');
+      theme={base,pane,ink,accent,glow,mode};return;
+    }
     switch (action) {
       case 'status': return status();
       case 'project': {

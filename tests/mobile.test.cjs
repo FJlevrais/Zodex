@@ -37,7 +37,12 @@ test('pair once, sync across devices, reject stale writes, persist and revoke', 
   assert.equal((await post('pair',{code})).status,403);
   const second=await post('pair',{code:(await sync.local('invite')).split('/').pop(),name:'B'});
   const chat=await post('send',{text:'Hello',revision:0},first.token);
+  const theme={base:'#102030',pane:'#112233',ink:'#ffffff',accent:'#88ccff',glow:'#0000ff',mode:'glass'};
+  await sync.local('theme',{...theme,extra:'ignored'});
+  await assert.rejects(sync.local('theme',{...theme,base:'url(external)'}));
+  assert.equal((await post('theme',theme,first.token)).status,404);
   const catalog=await post('list',{},first.token);
+  assert.deepEqual(catalog.theme,theme);
   assert.deepEqual(catalog.models,['one','two']);
   assert.ok(!JSON.stringify(catalog).includes('secret-key'));
   assert.equal((await post('send',{text:'Hello',revision:0,model:'disabled'},first.token)).status,400);
@@ -137,11 +142,24 @@ test('both provider formats return text and expose no tools', async t=>{
       const data=JSON.parse(opts.body);
       assert.equal(data.model,'second');
       assert.equal(chat?data.reasoning_effort:data.reasoning.effort,'high');
-      assert.deepEqual(chat?data.messages:data.input,messages);
+      assert.equal(data.stream,!chat);
+      if(chat)assert.deepEqual(data.messages,messages);
+      else assert.deepEqual(data.input[0].content,[{type:'input_text',text:'Test'}]);
       assert.equal(data.tools,undefined);
       return Response.json(chat?{choices:[{message:{content:'OK'}}]}:{output:[{type:'message',content:[{text:'OK'}]}]});
     });
     assert.equal(await reply(()=>({baseUrl:'https://test/v1',apiKey:'private',model:'test',enabledModels:'second',wireApi}),messages,{model:'second',effort:'high'}),'OK');
     t.mock.restoreAll();
   }
+});
+
+test('Responses streaming collects text once and rejects incomplete replies',async t=>{
+  const options=()=>({baseUrl:'https://test/v1',model:'demo',wireApi:'responses'});
+  const messages=[{role:'user',content:'Hi'}];
+  const delta='data: {"type":"response.output_text.delta","delta":"Hello"}\n\n';
+  let body=delta+'data: {"type":"response.completed","response":{}}\n\n';
+  t.mock.method(global,'fetch',async()=>new Response(body,{headers:{'Content-Type':'text/event-stream'}}));
+  assert.equal(await reply(options,messages),'Hello');
+  body=delta;
+  await assert.rejects(reply(options,messages),/interrupted/);
 });

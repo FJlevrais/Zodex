@@ -2,10 +2,12 @@
 
 Zodex Android opens directly in **New chat** without a project. Typing, navigation and model choices are independent of the desktop window. **Chat** uses the PC provider without file or command access. Tap the model name to change the model or reasoning level for phone messages. The sidebar contains synced chats and any optional authorized project.
 
+Android 1.5.1 automatically follows the active desktop palette, including light, dark and Liquid Glass themes. Only colors and the surface style are synchronized. The phone remembers the most recent palette when disconnected. Changing themes leaves the current chat and draft intact.
+
 ## Pair and sync
 
 1. Use the current Windows build with **Workspace → Sync**. For a compatible older fork installation, close the app and run `py installer/upgrade-local.py --apply` from this checkout.
-2. Install the signed APK from the `android-6` release (Android 9+, up-to-date Android System WebView) or use **Settings → Check for updates**. Existing pairings work on their current network. For new setups choose **Internet · No phone VPN** for mobile data or another Wi-Fi, or select a private adapter for local access. Enter an account name if prompted and press **Create & share** or **Start sharing**.
+2. Install the signed APK from the `android-7` release (Android 9+, up-to-date Android System WebView) or use **Settings → Check for updates**. Existing pairings work on their current network. For new setups choose **Internet · No phone VPN** for mobile data or another Wi-Fi, or select a private adapter for local access. Enter an account name if prompted and press **Create & share** or **Start sharing**.
 3. Press **Pair Android** and scan the code with your phone camera or paste the link into the app. The private link is valid once for two minutes while the pairing screen stays open. Only use links from your own desktop. For each additional phone, generate a new code.
 4. Use **New synced chat** or **Copy current chat**. Copies include user and assistant text only, not the original thread's future changes. Sync chats refresh while open. Replies use the desktop provider, including the prior messages in the synced chat. A conflicting send is rejected; review the latest messages before resending. Delete synced chats from the PC.
 

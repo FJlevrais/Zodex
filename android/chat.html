@@ -43,6 +43,21 @@ textarea{width:100%;display:block;outline:none;resize:none;line-height:21px;padd
  aside,#menu{background:#1c1c1c;border-color:#333}aside h3 span{background:none;border:0;box-shadow:none;padding-left:0}#find,pre{background:#101010}aside button{min-height:44px}#status{color:#b9b9b9;padding:10px 0}#overlay{background:#0009;align-items:end}#menu{width:100%;border-radius:18px 18px 0 0;padding:14px 16px}#menu button{min-height:47px;font-size:16px}#menu h3{color:#bbb}
 }
 @media(max-height:480px){main.empty h1{display:none}textarea{min-height:32px;max-height:22vh}header{height:42px}#box{padding:3px 7px}}
+body.themed{background:var(--base);color:var(--ink);color-scheme:var(--scheme)}
+body.themed[data-mode=gradient],body.themed[data-mode=glass]{background:radial-gradient(ellipse 85% 85% at 95% 0%,var(--halo),transparent),linear-gradient(140deg,var(--pane),var(--base) 68%)}
+body.themed[data-mode=mesh]{background:radial-gradient(ellipse at 80% 12%,#bdf8e7,transparent 60%),radial-gradient(ellipse at 8% 95%,#ffdaeb,transparent 62%),var(--pane)}
+.themed header,.themed nav,.themed #settings{border-color:var(--line)}.themed.running #settings{border-top-color:var(--accent)}
+.themed article,.themed .foot,.themed #model,.themed button,.themed input,.themed textarea{color:var(--ink)}
+.themed aside,.themed #menu,.themed #box,.themed aside h3 span,.themed .glass{background:var(--surface);border-color:var(--line);box-shadow:0 3px 12px #0001}
+.themed #box:focus-within,.themed #menu input:focus{border-color:var(--accent)}
+.themed #menu input,.themed #find,.themed pre{background:var(--base);border-color:var(--line)}
+.themed article.mine,.themed .current,.themed button:hover,.themed button:active,.themed #alert{background:var(--selected)}
+.themed #alert{border:1px solid var(--accent)}.themed #go,.themed #menu .allow{background:var(--ink);color:var(--base)}
+.themed #subtitle,.themed small,.themed #menu h3,.themed aside h3,.themed #mic,.themed .tools,.themed #status,.themed #effort,.themed article button,.themed ::placeholder{color:var(--muted)}
+.themed #status.error,.themed #menu .deny{color:var(--error)}
+.themed[data-mode=glass] #box,.themed[data-mode=glass] aside,.themed[data-mode=glass] #menu,.themed[data-mode=glass] .glass{background:linear-gradient(175deg,#ffffff23,transparent 34%,transparent 72%,#ffffff14),var(--glass);border:1px solid var(--edge);box-shadow:inset 1px 1px 0 #ffffff35,inset 0 -1px 0 #ffffff1c,0 8px 25px #02092822;backdrop-filter:blur(15px)}
+.themed[data-mode=glass] #model{border-radius:18px;min-height:32px;padding:0 8px}.themed[data-mode=glass] #box:focus-within{border-color:var(--accent)}
+.themed[data-mode=glass] aside,.themed[data-mode=glass] #menu{background-color:var(--surface)}
 </style>
 <svg width="0" height="0" style="position:absolute;width:0;height:0"><defs><!--icons-->
 <symbol id="i-panel" viewBox="0 0 20 20"><g fill="none" stroke="currentColor" stroke-width="1.4"><rect x="2" y="3" width="16" height="14" rx="3"/><path d="M8 3v14"/></g></symbol>
@@ -67,6 +82,22 @@ textarea{width:100%;display:block;outline:none;resize:none;line-height:21px;padd
 'use strict';
 const $=s=>document.querySelector(s),input=$('textarea'),thread=$('#thread'),wide=matchMedia('(min-width:760px)');
 const calls=new Map(),drafts=new Map(),past=[],future=[];
+let lastTheme='';
+function applyTheme(t){
+  if(!t||![t.base,t.pane,t.ink,t.accent,t.glow].every(c=>/^#[0-9a-f]{6}$/i.test(c))||!['flat','gradient','mesh','glass'].includes(t.mode))return;
+  const json=JSON.stringify(t);if(lastTheme===json)return;
+  const rgb=c=>c.slice(1).match(/../g).map(x=>parseInt(x,16));
+  const mix=(a,b,k)=>'#'+rgb(a).map((v,i)=>Math.round(v*(1-k)+rgb(b)[i]*k).toString(16).padStart(2,'0')).join('');
+  const {base,pane,ink,accent,glow,mode}=t;
+  const [r,g,b]=rgb(base),light=r*.2126+g*.7152+b*.0722>144;
+  const surface=mix(pane,ink,light?.035:.055);
+  const vars={base,pane,ink,accent,surface,scheme:light?'light':'dark',error:light?'#a32626':'#ffc8bc',
+    muted:mix(ink,base,.26),line:mix(pane,ink,.19),selected:mix(pane,accent,.15),edge:accent+'88',halo:glow+'4f',glass:mix(base,pane,.46)+'c9'};
+  for(const [key,value] of Object.entries(vars))document.body.style.setProperty('--'+key,value);
+  document.body.dataset.mode=mode;document.body.classList.add('themed');lastTheme=json;
+  if(Phone.theme)Phone.theme(json);
+}
+try{applyTheme(JSON.parse(Phone.palette()))}catch{}
 let serial=0,info={chats:[]},chat={id:'',messages:[]},epoch=0,busy=false,polling=false,model='',effort='',errorText='';
 function request(route,body={}){
   return new Promise((resolve,reject)=>{calls.set(++serial,{resolve,reject});Phone.request(serial,route,JSON.stringify(body))});
@@ -186,7 +217,7 @@ function toolList(){const d=el(thread,'details','');d.className='tools';el(d,'su
 async function refresh(){
   if(polling||busy||document.hidden)return;polling=true;const current=epoch;
   try{
-    const data=await request('list');if(current!==epoch)return;info=data;list();selection();
+    const data=await request('list');if(current!==epoch)return;info=data;applyTheme(data.theme);list();selection();
     if(errorText&&$('#status').dataset.network==='yes')notice();
     const summary=data.chats.find(c=>c.id===chat.id);
     if(chat.id&&(!summary||summary.revision!==chat.messages.length||!!summary.working!==!!chat.working||summary.review!==chat.review?.key||(summary.tools||0)!==(chat.working?chat.tools?.length||0:0))){
