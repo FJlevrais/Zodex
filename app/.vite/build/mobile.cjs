@@ -1,4 +1,4 @@
-// One account per desktop profile. Only explicitly shared text is served.
+// One account per desktop profile. Project tasks and browser grants are device scoped.
 const fs = require('node:fs');
 const path = require('node:path');
 const os = require('node:os');
@@ -106,11 +106,12 @@ async function reply(settings, messages, options={}) {
   }else data=await response.json();
   const text = chat ? data.choices?.[0]?.message?.content : data.output_text || data.output?.flatMap(i => i.type === 'message' ? i.content : []).map(c => c.text).join('\n');
   if (typeof text !== 'string' || !text.trim()) fail('The provider returned no text.', 502);
+  options.usage?.(data.usage?.total_tokens,data.model_context_window);
   return text;
 }
 
 // Run a separate, ephemeral CLI turn. Never use the visible Electron window.
-function runTask({dir, folder, messages, signal, model, effort, review, progress, executable=path.join(process.resourcesPath,'codex.exe')}) {
+function runTask({dir, folder, messages, signal, model, effort, review, progress, activity, executable=path.join(process.resourcesPath,'codex.exe')}) {
   const args=['app-server','--stdio','-c','approval_policy=on-request','-c','approvals_reviewer=user'];
   const prompt=['You are handling a phone request in the selected PC project. Use project files and command-line tools only. Do not control desktop windows, keyboard, mouse or UI. If approval is unavailable, explain the blocker.',
     'Previous messages for context (JSON):',JSON.stringify(messages.slice(-17,-1)).slice(-64000),
@@ -161,10 +162,16 @@ function runTask({dir, folder, messages, signal, model, effort, review, progress
         threadId=result?.thread?.id;if(!threadId)return finish(Error('No thread'));
         write({id:3,method:'turn/start',params:{threadId,effort,input:[{type:'text',text:prompt,text_elements:[]}]}});
       }else if(threadId && p?.threadId===threadId){
+        if(method==='thread/tokenUsage/updated')activity?.(p.tokenUsage);
+        if(method==='item/completed'&&p.item.type==='collabAgentToolCall')activity?.(null,p.item.agentsStates);
         if(method==='serverRequest/resolved')review?.(null,p.requestId);
         if(method==='item/started')items.set(p.item.id,p.item);
         if(method==='item/completed'){
           items.delete(p.item.id);
+          if(p.item.type==='imageGeneration')activity?.(null,null,p.item.result);
+          if(p.item.type==='mcpToolCall'&&Array.isArray(p.item.result?.content)){
+            for(const part of p.item.result.content)if(part?.type==='image')activity?.(null,null,part.data);
+          }
           if(p.item.type==='agentMessage')reply=p.item.text;
           if(['commandExecution','fileChange','mcpToolCall','webSearch'].includes(p.item.type))progress?.(p.item.type);
         }
@@ -202,7 +209,7 @@ async function readImage(location,key){
     const {bytesRead}=await handle.read(buffer,0,length,offset);
     if(bytesRead===length){
       const row=JSON.parse(buffer.toString());
-      for(const part of row.payload.content){
+      for(const part of imageParts(row.payload)){
         const data=part.image_url?.split(',',2)[1];
         if(data&&hash(data)===key)return data;
       }
@@ -211,6 +218,23 @@ async function readImage(location,key){
   }finally{await handle.close();}
 }
 
+function imageParts(p){
+  if(p.type==='image_generation_call'&&typeof p.result==='string'){
+    const mime=imageMime(p.result);return mime?[{type:'input_image',image_url:`data:${mime};base64,${p.result}`}]:[];
+  }
+  const parts=p.role==='user'?p.content:p.type==='function_call_output'?p.output:null;
+  return Array.isArray(parts)?parts.filter(x=>x?.type==='input_image'&&typeof x.image_url==='string'):[];
+}
+function imageMime(data){
+  if(typeof data!=='string')return;
+  if(data.startsWith('iVBORw0KGgo'))return 'image/png';
+  if(data.startsWith('/9j/'))return 'image/jpeg';
+  if(data.startsWith('UklGR')&&Buffer.from(data.slice(0,16),'base64').toString('ascii',8,12)==='WEBP')return 'image/webp';
+}
+function usage(used,capacity){
+  if(!Number.isSafeInteger(used)||used<0)return;
+  return {used,capacity:Number.isSafeInteger(capacity)&&capacity>0?capacity:undefined};
+}
 // The desktop owns its rollouts. Read only user-visible events; keep mobile replies separate.
 function desktopHistory(dir){
   const sessions=path.join(dir,'sessions'),cache=new Map();
@@ -242,25 +266,39 @@ function desktopHistory(dir){
           let meta=!!chat,started=!!chat?.active;
           for await(const {line,offset,length} of records(file,cursor,stat.size)){
             cursor=offset+length+1;
-            if(meta && !line.includes('event_msg') && !line.includes('input_image'))continue;
+            if(meta && !line.includes('event_msg') && !line.includes('input_image') && !line.includes('turn_context') && !line.includes('image_generation_call'))continue;
             let row;try{row=JSON.parse(line)}catch{continue;}
             const p=row.payload;if(!p)continue;
             if(!meta){
-              if(row.type!=='session_meta'||p.source!=='vscode'||p.thread_source!=='user'||!/^[a-f0-9-]{36}$/.test(p.id))break;
+              if(row.type!=='session_meta'||!/^[a-f0-9-]{36}$/.test(p.id))break;
+              const spawn=p.source?.subagent?.thread_spawn;
+              if(spawn?.parent_thread_id){
+                meta=true;chat={id:p.id,parent:spawn.parent_thread_id,name:spawn.agent_nickname||spawn.agent_role||'Agent',messages:[],files:[],images:new Map()};continue;
+              }
+              if(p.source!=='vscode'||p.thread_source!=='user')break;
               meta=true;chat={id:p.id,desktop:true,messages:[],files:[],images:new Map(),updated:Math.floor(stat.mtimeMs)};continue;
             }
-            if(row.type==='response_item'&&p.role==='user'&&Array.isArray(p.content)){
-              for(const part of p.content){
-                if(part.type!=='input_image'||typeof part.image_url!=='string'||part.image_url.length>2800000)continue;
+            if(row.type==='turn_context')chat.model=p.model;
+            if(!chat.parent&&row.type==='response_item'){
+              for(const part of imageParts(p)){
+                if(part.image_url.length>2800000)continue;
                 const match=/^data:image\/(png|jpeg|webp);base64,([a-zA-Z0-9+/=]+)$/.exec(part.image_url);
                 if(!match)continue;
-                const key=hash(match[2]);if(chat.images.has(key)||chat.files.length>=40)continue;
-                chat.images.set(key,{file,offset,length});chat.files.push({key,name:`Image ${chat.files.length+1}.${match[1]}`,size:Buffer.byteLength(match[2],'base64'),embedded:true});
+                const key=hash(match[2]);if(chat.images.has(key))continue;
+                if(chat.files.length>=200)chat.images.delete(chat.files.shift().key);
+                const ai=p.role!=='user';
+                chat.images.set(key,{file,offset,length});chat.files.push({key,name:`${ai?'AI image':'Image'} ${key.slice(0,8)}.${match[1]}`,size:Buffer.byteLength(match[2],'base64'),embedded:true,ai,mime:'image/'+match[1],at:Date.parse(row.timestamp)||0});
               }
             }
             if(row.type!=='event_msg')continue;
+            if(p.type==='token_count'&&p.info)chat.context=usage(p.info.last_token_usage?.total_tokens,p.info.model_context_window)||chat.context;
             if(p.type==='task_started')started=true;
             if(['task_complete','turn_aborted'].includes(p.type))started=false;
+            if(chat.parent){
+              if(p.type==='agent_message'&&typeof p.message==='string')chat.result=p.message.slice(0,1500);
+              if(['task_started','task_complete','turn_aborted'].includes(p.type))chat.status=started?'Working':p.type==='task_complete'?'Completed':'Stopped';
+              continue;
+            }
             if(p.type==='thread_rolled_back'){
               let n=p.num_turns;while(n>0&&chat.messages.length)if(chat.messages.pop().role==='user')n--;
               chat.files=[];chat.images.clear();
@@ -282,11 +320,21 @@ function desktopHistory(dir){
   return async(force=false)=>{
     if(force||Date.now()-last>2500)reading??=scan().finally(()=>{reading=null});
     await reading;
-    return new Map([...cache.values()].filter(x=>x.chat?.messages.length).map(x=>[x.chat.id,x.chat]));
+    const all=new Map([...cache.values()].filter(x=>x.chat).map(x=>[x.chat.id,x.chat]));
+    const roots=new Map();
+    for(const c of all.values())if(!c.parent&&c.messages.length)roots.set(c.id,{...c,agents:[]});
+    for(const c of all.values())if(c.parent){
+      let parent=c.parent;
+      for(let i=0;i<16&&all.get(parent)?.parent;i++)parent=all.get(parent).parent;
+      const root=roots.get(parent);if(!root)continue;
+      root.agents.push({name:c.name,model:c.model,status:c.status||'Idle',context:c.context,result:c.result});
+      root.updated=Math.max(root.updated,c.updated);
+    }
+    return roots;
   };
 }
 
-function createSync({ dir, answer, settings=()=>({}), hosts = addresses, listenPort = port, funnel = openFunnel, task = runTask }) {
+function createSync({ dir, answer, browser=async()=>({tabs:[]}), settings=()=>({}), hosts = addresses, listenPort = port, funnel = openFunnel, task = runTask }) {
   const root = path.join(dir, 'mobile');
   const accountFile = path.join(root, 'account.json');
   let account, server, invite, tunnel, startupError = '', starting, theme;
@@ -300,28 +348,32 @@ function createSync({ dir, answer, settings=()=>({}), hosts = addresses, listenP
     const c=chats.get(key),source=native.get(key);
     if(!source)return c?.desktop?undefined:c;
     const {images,...base}=source;
-    return {...base,updated:Math.max(base.updated,c?.updated||0),files:[...base.files,...c?.files||[]],
+    return {...base,context:c?.contextAt>base.updated?c.context:base.context,updated:Math.max(base.updated,c?.updated||0),files:[...base.files,...c?.files||[]],
       messages:[...base.messages,...c?.messages||[]].sort((a,b)=>a.at-b.at)};
   }
   const filePath=key=>{
     if(!/^[a-f0-9-]{36}$/.test(key))fail('Invalid file identifier.');
     return path.join(root,'attachments',key);
   };
-  function attach({id:key,name,data},device){
+  function attach({id:key,name,data},device,taskTurn){
     if(typeof data!=='string'||!data.length||data.length>2796204||!/^[A-Za-z0-9+/]+={0,2}$/.test(data))fail('Choose a file up to 2 MB.');
     const bytes=Buffer.from(data,'base64');
     if(bytes.length>2097152||bytes.toString('base64')!==data)fail('Invalid file or larger than 2 MB.');
     name=String(name||'file').replace(/[\\/:*?"<>|\x00-\x1f\u202a-\u202e\u2066-\u2069]/g,'_').slice(0,120).replace(/[. ]+$/,'')||'file';
     const chat=key?get(key,device):{id:id(),title:name,messages:[]};
-    if(chat.working||pending.has(chat.id))fail('Wait for this reply to finish.',409);
+    if(!taskTurn&&(chat.working||pending.has(chat.id)))fail('Wait for this reply to finish.',409);
     const c=chats.get(chat.id)||{id:chat.id,desktop:chat.desktop,title:chat.title,messages:[]};
     if(c.files?.length>=40)fail('This chat has reached its file limit.');
     const used=[...chats.values()].reduce((n,x)=>n+(x.files||[]).reduce((s,f)=>s+f.size,0),0);
     if(used+bytes.length>256*1024*1024)fail('Shared file storage is full. Remove files on the PC.');
-    const file={key:id(),name,size:bytes.length};
+    const file={key:id(),name,size:bytes.length,mime:imageMime(data),ai:!!taskTurn,at:Date.now()};
     fs.mkdirSync(path.join(root,'attachments'),{recursive:true});
     fs.writeFileSync(filePath(file.key),bytes,{flag:'wx',mode:0o600});
-    try{put({...c,files:[...c.files||[],file],updated:Date.now()});}
+    try{
+      const next={...c,files:[...c.files||[],file],updated:Date.now()};
+      put(next);
+      if(taskTurn){Object.assign(taskTurn,next);chats.set(c.id,taskTurn);}
+    }
     catch(e){fs.unlinkSync(filePath(file.key));throw e;}
     return {id:chat.id,file};
   }
@@ -361,11 +413,11 @@ function createSync({ dir, answer, settings=()=>({}), hosts = addresses, listenP
       const source=native.get(id),local=chats.get(id),c=source||local;
       if((!source&&local?.desktop)||(device&&c.owner&&c.owner!==device.id))continue;
       const job=jobs.get(id);
-      summaries.push({id,title:c.title,project:c.project,desktop:c.desktop,updated:Math.max(c.updated,local?.updated||0),
+      summaries.push({id,title:c.title,project:c.project,desktop:c.desktop,archived:device?.archived?.includes(id),updated:Math.max(c.updated,local?.updated||0),
         fileCount:(source?.files.length||0)+(local?.files?.length||0),revision:(source?.messages.length||0)+(local?.messages.length||0),
         working:pending.has(id),review:job?.reviews.values().next().value?.data.key,tools:job?.tools.length});
     }
-    return { name:account.name, theme, ...(device?preferences(settings):{}), project:device?.folder && path.basename(device.folder), grant:device?.grant,
+    return { name:account.name, theme, browser:!!device?.browser, ...(device?preferences(settings):{}), project:device?.folder && path.basename(device.folder), grant:device?.grant,
       chats:summaries.sort((a,b)=>b.updated-a.updated) };
   }
   function get(key,device) {
@@ -386,7 +438,7 @@ function createSync({ dir, answer, settings=()=>({}), hosts = addresses, listenP
     if(c.messages.length!==revision)fail('Chat changed. Refresh before sending.',409);
     if(jobs.size || pending.has(c.id))fail('Wait for the current PC task to finish.',429);
     preferences(settings,{model,effort});
-    const turn={...c,tools:[],messages:[...c.messages,{role:'user',content:text.trim()}],updated:Date.now()};
+    const turn={...c,tools:[],agents:[],context:undefined,messages:[...c.messages,{role:'user',content:text.trim()}],updated:Date.now()};
     if(JSON.stringify(turn).length>600000)fail('Start a new PC task. This conversation is full.');
     put(turn);
     const controller=new AbortController();
@@ -402,7 +454,21 @@ function createSync({ dir, answer, settings=()=>({}), hosts = addresses, listenP
     void (async()=>{
       let content;
       try {
-        content=await task({dir,folder:device.folder,model,effort,messages:turn.messages,signal:controller.signal,review,progress:type=>{if(tools.length<500)tools.push(type)}});
+        content=await task({dir,folder:device.folder,model,effort,messages:turn.messages,signal:controller.signal,review,progress:type=>{if(tools.length<500)tools.push(type)},activity:(tokens,states,data)=>{
+          if(controller.signal.aborted)return;
+          const mime=imageMime(data);
+          if(mime){
+            try{attach({id:turn.id,data,name:`AI image ${Date.now()}.${mime.slice(6)}`},device,turn);}
+            catch{if(tools.length<500)tools.push('Image unavailable: check sharing limits');}
+          }
+          if(tokens)turn.context=usage(tokens.last?.totalTokens,tokens.modelContextWindow);
+          if(states)for(const [key,state] of Object.entries(states)){
+            let agent=turn.agents.find(a=>a.key===key);
+            if(!agent&&turn.agents.length<32)turn.agents.push(agent={key,name:'Agent '+(turn.agents.length+1)});
+            if(agent)Object.assign(agent,{status:state.status,result:state.message?.slice(0,1500)});
+          }
+          turn.updated=Date.now();
+        }});
       }catch{
         content=controller.signal.aborted?'PC task stopped. Check any changes already made.':'PC task did not finish. Check the project, desktop provider and sandbox settings before retrying.';
       }
@@ -425,10 +491,12 @@ function createSync({ dir, answer, settings=()=>({}), hosts = addresses, listenP
       const messages = [...c.messages,user].map(({role,content})=>({role,content}));
       let content;
       preferences(settings,{model,effort});
-      try { content = await answer(messages,{model,effort}); }
+      let context;
+      try { content = await answer(messages,{model,effort,usage:(used,capacity)=>{context=usage(used,capacity)}}); }
       catch (err) { if (err.status === 502) throw err; fail('Could not reach the desktop AI provider.',502); }
       const local=chats.get(c.id)||{id:c.id,title:c.title,desktop:c.desktop,messages:[]};
       const next = {...local, messages:[...local.messages,user,{role:'assistant',content,at:Date.now()}], updated:Date.now()};
+      if(context){next.context=context;next.contextAt=next.updated;}
       put(next);
       return conversation(c.id)??{...c,messages:[...c.messages,user,next.messages.at(-1)],updated:next.updated};
     } finally { pending.delete(c.id); }
@@ -445,9 +513,24 @@ function createSync({ dir, answer, settings=()=>({}), hosts = addresses, listenP
     }
     const device = /^Bearer [a-f0-9]{64}$/.test(auth) && account.devices.find(d => d.hash === hash(auth.slice(7)));
     if (!device) fail('Pair this device again.',401);
-    if(['/list','/chat','/attach','/file'].includes(url)){
+    if(url==='/browser'){
+      if(!device.browser)fail('Enable browser previews for this phone in Workspace → Sync.',403);
+      const result=await browser(body.tab);
+      if(!account.devices.some(d=>d.id===device.id&&d.browser))fail('Browser sharing ended.',403);
+      return result;
+    }
+    if(['/list','/chat','/attach','/file','/archive'].includes(url)){
       await refreshHistory();
       if(!account.devices.some(d=>d.id===device.id))fail('Pair this device again.',401);
+    }
+    if(url==='/archive'){
+      get(body.id,device);
+      if(typeof body.archived!=='boolean'||pending.has(body.id))fail('Wait for the current task to finish.',409);
+      update({...account,devices:account.devices.map(d=>{
+        if(d.id!==device.id)return d;
+        const ids=new Set(d.archived);if(body.archived)ids.add(body.id);else ids.delete(body.id);
+        return {...d,archived:[...ids]};
+      })});return {};
     }
     if(url==='/attach')return attach(body,device);
     if(url==='/file')return download(body,device);
@@ -535,7 +618,7 @@ function createSync({ dir, answer, settings=()=>({}), hosts = addresses, listenP
     const labels = {};
     for (const [label,addrs] of Object.entries(os.networkInterfaces())) for (const addr of addrs) labels[addr.address]=label;
     return {name:account?.name, canPublish:fs.existsSync(funnelExe), hosts:hosts().map(ip=>({ip,label:labels[ip] || ip})), host:account?.host, online:!!server?.listening, error:startupError,
-      devices:account?.devices.map(({id,name,created,folder}) => ({id,name,created,folder})) || [], ...account && list()};
+      devices:account?.devices.map(({id,name,created,folder,browser}) => ({id,name,created,folder,browser})) || [], ...account && list()};
   }
   async function local(action, input = {}) {
     if(account&&['status','chat','attach','file'].includes(action))await refreshHistory();
@@ -554,6 +637,7 @@ function createSync({ dir, answer, settings=()=>({}), hosts = addresses, listenP
     }
     switch (action) {
       case 'status': return status();
+      case 'browser':update({...account,devices:account.devices.map(d=>d.id===input.id?{...d,browser:input.enabled===true}:d)});break;
       case 'project': {
         const folder=input.folder && fs.realpathSync(input.folder);
         if(folder && (!path.isAbsolute(folder) || !fs.statSync(folder).isDirectory() || folder===path.parse(folder).root))fail('Select a project folder.');

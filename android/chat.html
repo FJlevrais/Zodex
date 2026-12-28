@@ -1,7 +1,7 @@
 <!doctype html>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
 <title>Zodex</title>
 <style>
 *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
@@ -58,6 +58,12 @@ body.themed[data-mode=mesh]{background:radial-gradient(ellipse at 80% 12%,#bdf8e
 .themed[data-mode=glass] #box,.themed[data-mode=glass] aside,.themed[data-mode=glass] #menu,.themed[data-mode=glass] .glass{background:linear-gradient(175deg,#ffffff23,transparent 34%,transparent 72%,#ffffff14),var(--glass);border:1px solid var(--edge);box-shadow:inset 1px 1px 0 #ffffff35,inset 0 -1px 0 #ffffff1c,0 8px 25px #02092822;backdrop-filter:blur(15px)}
 .themed[data-mode=glass] #model{border-radius:18px;min-height:32px;padding:0 8px}.themed[data-mode=glass] #box:focus-within{border-color:var(--accent)}
 .themed[data-mode=glass] aside,.themed[data-mode=glass] #menu{background-color:var(--surface)}
+#activity{display:flex;align-items:center;overflow-x:auto;gap:5px;scrollbar-width:none}
+#activity button{font-size:12px;min-height:34px;padding:0 7px;color:var(--muted,#bbc3d1);gap:6px}
+#context:before{content:'';width:15px;height:15px;border-radius:50%;background:conic-gradient(var(--accent,#94ccff) var(--used),var(--line,#555) 0);-webkit-mask:radial-gradient(circle,transparent 44%,black 48%)}
+#menu img{display:block;width:100%;height:auto;border-radius:8px;cursor:zoom-in}#menu img.zoom{width:auto;max-width:none;cursor:zoom-out}
+#menu:has(img){width:min(96vw,980px);max-height:93vh}#menu .viewer{overflow:auto;max-height:64vh}#menu .result{white-space:pre-wrap;overflow-wrap:anywhere}
+#chats>div{display:flex;align-items:center}#chats>div>button:first-child{flex:1}#chats .more{width:38px;justify-content:center;color:var(--muted,#aaa)}
 </style>
 <svg width="0" height="0" style="position:absolute;width:0;height:0"><defs><!--icons-->
 <symbol id="i-panel" viewBox="0 0 20 20"><g fill="none" stroke="currentColor" stroke-width="1.4"><rect x="2" y="3" width="16" height="14" rx="3"/><path d="M8 3v14"/></g></symbol>
@@ -67,12 +73,13 @@ body.themed[data-mode=mesh]{background:radial-gradient(ellipse at 80% 12%,#bdf8e
 <header><button id="toggle" aria-label="Toggle sidebar"><svg><use href="#i-panel"/></svg><svg id="hamburger" viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h16" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg></button><button id="prev" aria-label="Back">←</button><button id="next" aria-label="Forward">→</button><div id="title"><span class="truncate" id="headline"></span><small class="truncate" id="subtitle"></small></div><button id="settings" aria-label="Settings">⋮</button></header>
 <div id="shell"><div id="shade"></div><aside>
 <button id="new"><svg><use href="#i-new"/></svg>New chat</button>
+<button id="browser">▣　Browser tabs</button><button id="archives">▤　Archived chats</button>
 <button id="search"><svg><use href="#i-search"/></svg>Search</button><input hidden id="find" type="search" placeholder="Search chats">
 <section><div id="projects" hidden><h3><span>Projects</span></h3><button id="project"><svg><use href="#i-folder"/></svg><span class="truncate"></span></button></div>
 <h3><span>Chats</span><button id="create" aria-label="New chat"><svg><use href="#i-new"/></svg></button></h3><div id="chats"></div></section>
 <button id="prefs"><svg><use href="#i-settings"/></svg>Settings</button><button id="workspace">❖　Workspace</button></aside>
 <main class="empty"><nav><button id="compose" aria-label="New chat"><svg><use href="#i-new"/></svg></button><button id="history" aria-label="Chats"><svg><use href="#i-chat"/></svg></button></nav>
-<div id="thread"></div><div id="dock"><h1>What should we work on?</h1><button hidden id="alert">Review request</button><button hidden id="files"></button><div id="status" role="status"></div>
+<div id="thread"></div><div id="dock"><h1>What should we work on?</h1><button hidden id="alert">Review request</button><div id="activity"><button hidden id="context"></button><button hidden id="agents"></button><button hidden id="images"></button><button hidden id="files"></button></div><div id="status" role="status"></div>
 <div id="box"><textarea rows="2" maxlength="16000" placeholder="Ask Codex anything" aria-label="Message"></textarea>
 <div class="bar"><button id="plus" aria-label="Add text"><svg><use href="#i-plus"/></svg></button><button id="permission" aria-label="Permissions"><svg><use href="#i-hand"/></svg><span>Chat only</span>⌄</button><div class="spacer"></div>
 <button id="model" class="glass"><span class="truncate">Desktop default</span><span id="effort"></span>⌄</button><button id="mic" aria-label="Dictate"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="9" y="3" width="6" height="12" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg></button><button id="go" aria-label="Send"><svg><use href="#i-send"/></svg></button></div></div>
@@ -116,7 +123,18 @@ $('#settings').onclick=()=>menu('Zodex',[['New chat',()=>openChat()],['Workspace
 $('#mic').onclick=()=>Phone.dictate();
 function dictated(words){input.value=(input.value+(input.value?' ':'')+words).slice(0,16000);resize()}
 $('#search').onclick=()=>{const f=$('#find');f.hidden=!f.hidden;f.value='';if(!f.hidden)f.focus();list()};$('#find').oninput=list;
+let archived=false,viewer=0;
+$('#archives').onclick=()=>{archived=!archived;$('#find').value='';list()};
+async function archive(c){
+  try{
+    await request('archive',{id:c.id,archived:!c.archived});
+    if(chat.id===c.id&&!busy)openChat({},false);
+    refresh();
+  }catch(e){menu('Could not update archive',[],e.message)}
+}
 function list(){
+  $('#archives').textContent=archived?'‹　Back to chats':'▤　Archived chats · '+info.chats.filter(c=>c.archived).length;
+  $('aside section>h3 span').textContent=archived?'Archived':'Chats';
   $('#projects').hidden=!info.grant;$('#project span').textContent=info.project||'';$('#subtitle').textContent=chat.project||info.name||'No project';
   const waiting=info.chats.find(c=>c.review);$('#alert').hidden=!waiting;
   if(waiting){$('#alert').textContent='Review request · '+waiting.title;$('#alert').onclick=async()=>{
@@ -131,7 +149,12 @@ function list(){
   const box=$('#chats');box.textContent='';
   for(const c of info.chats){
     if(!c.title.toLowerCase().includes($('#find').value.toLowerCase()))continue;
-    const b=el(box,'button','',()=>openChat(c));if(c.id===chat.id)b.className='current';
+    if(!!c.archived!==archived)continue;
+    const row=el(box,'div','');
+    const b=el(row,'button','',()=>openChat(c));if(c.id===chat.id)b.className='current';
+    const action=c.archived?'Restore chat':'Archive chat';
+    const more=el(row,'button','•••',()=>menu(c.title,[[action,()=>archive(c)]],'Applies only to this phone.'));
+    more.className='more';more.setAttribute('aria-label',action);
     el(b,'span',(c.desktop?'PC · ':c.project?c.project+' / ':'')+c.title).className='truncate';
     const m=Math.floor((Date.now()-c.updated)/60000);el(b,'small',c.working?'•••':m<1?'now':m<60?m+'m':m<1440?Math.floor(m/60)+'h':Math.floor(m/1440)+'d');
   }
@@ -151,13 +174,63 @@ $('#prev').onclick=()=>travel(past,future);$('#next').onclick=()=>travel(future,
 $('#new').onclick=$('#create').onclick=$('#compose').onclick=()=>openChat();
 $('#project').onclick=()=>openChat({project:info.project,grant:info.grant});
 function back(){if(!$('#overlay').hidden)closeMenu();else if(!wide.matches&&document.body.classList.contains('side'))side(false);else if(past.length)travel(past,future);else Phone.closeApp()}
-function closeMenu(){$('#overlay').hidden=true}
+function closeMenu(){viewer++;$('#overlay').hidden=true;$('#menu').replaceChildren()}
 $('#overlay').onclick=e=>{if(e.target===$('#overlay'))closeMenu()};
 function menu(title,entries,help=''){
+  viewer++;
   const m=$('#menu');m.textContent='';el(m,'h3',title);if(help)el(m,'p',help);
   for(const [label,fn,selected] of entries){const b=el(m,'button',label,()=>{closeMenu();fn()});if(selected)el(b,'small','✓')}
   $('#overlay').hidden=false;m.scrollTop=0;
 }
+function contextText(ctx){
+  if(!ctx)return 'No token usage reported yet.';
+  const n=x=>x.toLocaleString();
+  return ctx.capacity?`${n(ctx.used)} of ${n(ctx.capacity)} tokens used · ${n(Math.max(0,ctx.capacity-ctx.used))} remaining`:`${n(ctx.used)} tokens in the last request. The provider did not report a context limit.`;
+}
+$('#context').onclick=()=>menu('Context usage',[],contextText(chat.context));
+$('#agents').onclick=()=>menu('Subagents',chat.agents.map(a=>[a.name+' · '+a.status,()=>{
+  menu(a.name,[['‹ All subagents',$('#agents').onclick]],[a.status,a.model,a.context&&contextText(a.context)].filter(Boolean).join(' · '));
+  el($('#menu'),'p',a.result||'No response yet.').className='result';
+}]));
+async function preview(title,route,body,mime,backTo,save){
+  menu(title,[]);const ticket=viewer,m=$('#menu');
+  const area=el(m,'div','');area.className='viewer';const img=el(area,'img','');img.alt=title;
+  img.onclick=()=>img.classList.toggle('zoom');
+  const state=el(m,'small','Loading…');
+  el(m,'button',save?'Save image':'Refresh preview',save||(()=>load()));
+  el(m,'button','‹ Back',backTo);el(m,'button','Close',closeMenu);
+  let loading=false,live=false;
+  if(!save){
+    const toggle=el(m,'button','Auto-refresh · Off',()=>{
+      live=!live;toggle.textContent='Auto-refresh · '+(live?'On':'Off');if(live)load();
+    });
+  }
+  let timer;
+  async function load(){
+    if(loading||viewer!==ticket)return;
+    clearTimeout(timer);
+    if(document.hidden){if(live)timer=setTimeout(load,3000);return}
+    loading=true;
+    try{
+      const result=await request(route,body);if(viewer!==ticket)return;
+      img.src='data:'+mime+';base64,'+result.data;state.textContent='Tap to zoom'+(save?'':' · '+new Date().toLocaleTimeString());
+    }catch(e){if(viewer===ticket){live=false;img.removeAttribute('src');state.textContent=e.message}}
+    finally{loading=false;if(live&&viewer===ticket)timer=setTimeout(()=>{if(live)load()},3000)}
+  }
+  await load();
+}
+$('#browser').onclick=async()=>{
+  if(!info.browser)return menu('Browser tabs',[],'On the PC, go to Workspace → Sync and select Share browser tabs next to this phone.');
+  menu('Browser tabs',[],'Looking for tabs…');const ticket=viewer;
+  try{
+    const {tabs}=await request('browser');if(ticket!==viewer)return;
+    menu('Browser tabs',tabs.map(t=>[t.host+' · '+t.title,()=>preview(t.title||t.host,'browser',{tab:t.id},'image/jpeg',$('#browser').onclick)]),tabs.length?'Read-only previews from Zodex on your PC.':'No web pages open in the Zodex browser.');
+  }catch(e){if(ticket===viewer)menu('Browser tabs',[],e.message)}
+};
+$('#images').onclick=()=>{
+  const id=chat.id;
+  menu('Images',chat.files.filter(f=>f.mime).reverse().map(f=>[(f.ai?'AI view':'Attachment')+' · '+(f.at?new Date(f.at).toLocaleString():f.name),()=>preview(f.name,'file',{id,key:f.key},f.mime,$('#images').onclick,()=>Phone.saveFile(id,f.key,f.name))]));
+};
 function share(){
   if(busy||chat.working)return notice('Wait for the reply to finish.',true);
   if(chat.project&&!chat.id)return notice('Send your first task before sharing files here.',true);
@@ -204,6 +277,11 @@ function approve(r){
 }
 const arrow=$('#go').innerHTML;
 function draw(){
+  const ctx=chat.context,pct=ctx?.capacity?Math.min(100,Math.round(100*ctx.used/ctx.capacity)):null;
+  $('#context').hidden=!ctx;$('#context').textContent=pct==null?(ctx?.used||0).toLocaleString()+' tokens':pct+'% context';$('#context').style.setProperty('--used',(pct||0)+'%');
+  const agents=chat.agents||[],images=chat.files?.filter(f=>f.mime)||[];
+  $('#agents').hidden=!agents.length;$('#agents').textContent=agents.length+' agent'+(agents.length===1?'':'s');
+  $('#images').hidden=!images.length;$('#images').textContent=images.length+' image'+(images.length===1?'':'s');
   const count=chat.files?.length||0;$('#files').hidden=!count;$('#files').textContent='▱  '+count+' shared file'+(count===1?'':'s')+'  ›';
   $('main').classList.toggle('empty',!chat.id);$('#headline').textContent=chat.title||'New chat';$('#subtitle').textContent=chat.project||info.name||'No project';document.body.classList.toggle('running',!!chat.working);
   $('#prev').disabled=!past.length;$('#next').disabled=!future.length;

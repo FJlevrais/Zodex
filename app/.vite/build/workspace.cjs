@@ -203,12 +203,28 @@ function taskbar(nativeImage) {
   };
 }
 
+// Only Zodex browser webviews. Never capture an Electron window, desktop or external app.
+async function browserPreview(tab){
+  const {webContents,session}=require('electron');
+  const eligible=w=>!w.isDestroyed()&&w.getType()==='webview'&&/^https?:\/\//i.test(w.getURL())&&w.session===session.fromPartition('persist:codex-browser-app');
+  const tabs=webContents.getAllWebContents().filter(eligible);
+  if(tab==null)return {tabs:tabs.map(w=>({id:w.id,title:w.getTitle().slice(0,100),host:new URL(w.getURL()).hostname}))};
+  const w=tabs.find(w=>w.id===tab);
+  if(!w)throw Error('Browser tab closed.');
+  const url=w.getURL();
+  let image=await w.capturePage();
+  if(!eligible(w)||url!==w.getURL()||image.isEmpty())throw Error('Browser preview unavailable.');
+  const {width,height}=image.getSize();
+  if(Math.max(width,height)>1440)image=image.resize(width>height?{width:1440}:{height:1440});
+  return {data:image.toJPEG(78).toString('base64')};
+}
+
 function register({ ipcMain, dialog, app, BrowserWindow, nativeImage }, sky, settings) {
   let sync;
   app.once('will-quit',()=>sync?.stop());
   const ready = app.whenReady().then(async () => {
     const { createSync, reply } = require('./mobile.cjs');
-    sync = createSync({dir:process.env.CODEX_HOME, settings, answer:(messages,options) => reply(settings,messages,options)});
+    sync = createSync({dir:process.env.CODEX_HOME, settings, browser:browserPreview, answer:(messages,options) => reply(settings,messages,options)});
     await sync.ready;
   });
   ready.catch(err => console.error('Mobile sync unavailable', err));

@@ -12,8 +12,9 @@ test('pair once, sync across devices, reject stale writes, persist and revoke', 
   let running;
   const options = {dir,hosts:()=>[host],listenPort,
     settings:()=>({model:'one',enabledModels:'one,two',apiKey:'secret-key'}),
-    task:({folder,messages,signal,review})=>new Promise((resolve,reject)=>{
-      running={folder,messages,signal,resolve,review};signal.addEventListener('abort',()=>reject(Error('Stopped')));
+    browser:async tab=>tab?{data:'snapshot'}:{tabs:[{id:7,title:'Preview'}]},
+    task:({folder,messages,signal,review,activity})=>new Promise((resolve,reject)=>{
+      running={folder,messages,signal,resolve,review,activity};signal.addEventListener('abort',()=>reject(Error('Stopped')));
     }),
     answer:async messages=>'Reply to '+messages.at(-1).content};
   let sync=createSync(options);
@@ -77,10 +78,15 @@ test('pair once, sync across devices, reject stale writes, persist and revoke', 
   const pending=await post('chat',{id:turn.id},first.token);
   await post('review',{id:turn.id,key:pending.review.key,allow:false},first.token);
   assert.equal((await deny).allow,false);
+  running.activity({last:{totalTokens:321},modelContextWindow:1000},{worker:{status:'completed',message:'Done'}},'iVBORw0KGgo=');
   running.resolve('Completed');
   const done=await post('chat',{id:turn.id},first.token);
   assert.equal(done.messages[1].content,'Completed');
   assert.equal(done.working,false);
+  assert.equal(done.context.used,321);
+  assert.equal(done.agents[0].result,'Done');
+  assert.equal(done.files[0].mime,'image/png');
+  assert.equal((await post('file',{id:turn.id,key:done.files[0].key},second.token)).status,404);
   assert.equal((await post('task',{...request,id:turn.id},first.token)).status,409);
   await post('task',{...request,id:turn.id,revision:2},first.token);
   assert.equal(running.messages.length,3);
@@ -102,10 +108,27 @@ test('pair once, sync across devices, reject stale writes, persist and revoke', 
   assert.equal((await post('file',{id:turn.id,key:privateFile.file.key},second.token)).status,404);
   const session=path.join(dir,'sessions','2026','12','28');fs.mkdirSync(session,{recursive:true});
   const original='12345678-1234-1234-1234-123456789abc';
+  assert.equal((await post('archive',{id:turn.id,archived:true},second.token)).status,404);
+  assert.equal((await post('archive',{id:chat.id,archived:true},first.token)).status,200);
+  assert.equal((await post('browser',{},first.token)).status,403);
+  await sync.local('browser',{id:phone.id,enabled:true});
+  assert.equal((await post('browser',{},first.token)).tabs[0].id,7);
+  assert.equal((await post('browser',{tab:7},first.token)).data,'snapshot');
+  assert.equal((await post('browser',{tab:7},second.token)).status,403);
+  await sync.local('browser',{id:phone.id,enabled:false});
+  assert.equal((await post('browser',{tab:7},first.token)).status,403);
+  const child='12345678-1234-1234-1234-123456789abd';
+  fs.writeFileSync(path.join(session,'rollout-child.jsonl'),[
+    {type:'session_meta',payload:{id:child,source:{subagent:{thread_spawn:{parent_thread_id:original,agent_nickname:'Ada'}}}}},
+    {type:'event_msg',payload:{type:'agent_message',message:'Reviewed'}},
+    {type:'event_msg',payload:{type:'task_complete'}}
+  ].map(r=>JSON.stringify(r)).join('\n')+'\n');
   const rows=[{type:'session_meta',payload:{id:original,source:'vscode',thread_source:'user'}},
     {type:'event_msg',payload:{type:'user_message',message:'Desktop prompt'}},
     {type:'response_item',payload:{role:'user',content:[{type:'input_image',image_url:'data:image/png;base64,'+data}]}},
     {type:'event_msg',payload:{type:'agent_reasoning',message:'hidden'}},
+    {type:'event_msg',payload:{type:'token_count',info:{last_token_usage:{total_tokens:50},model_context_window:500}}},
+    {type:'response_item',payload:{type:'function_call_output',output:[{type:'input_image',image_url:'data:image/png;base64,iVBORw0KGgo='}]}},
     {type:'event_msg',payload:{type:'agent_message',message:'Desktop answer'}}];
   const rollout=path.join(session,'rollout-test.jsonl');
   fs.writeFileSync(rollout,rows.map(row=>JSON.stringify(row)).join('\n')+'\n');
@@ -114,6 +137,16 @@ test('pair once, sync across devices, reject stale writes, persist and revoke', 
   await sync.local('removeFile',file);
   assert.equal((await post('file',file,first.token)).status,404);
   const desktop=await post('chat',{id:original},first.token);
+  const archived=async token=>(await post('list',{},token)).chats.find(c=>c.id===chat.id).archived;
+  assert.equal(await archived(first.token),true);
+  assert.ok(!await archived(second.token));
+  await post('archive',{id:chat.id,archived:false},first.token);
+  assert.equal(await archived(first.token),false);
+  assert.equal((await post('chat',{id:child},first.token)).status,404);
+  assert.equal(desktop.agents[0].result,'Reviewed');
+  assert.deepEqual(desktop.context,{used:50,capacity:500});
+  assert.equal(desktop.files[1].ai,true);
+  assert.equal((await post('file',{id:original,key:desktop.files[1].key},first.token)).data,'iVBORw0KGgo=');
   assert.deepEqual(desktop.messages.map(m=>m.content),['Desktop prompt','Desktop answer']);
   assert.equal((await post('file',{id:original,key:desktop.files[0].key},first.token)).data,data);
   const sent=await post('send',{id:original,revision:2,text:'Phone follow-up'},first.token);

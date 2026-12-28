@@ -165,6 +165,9 @@ async function showSync() {
       const row=block(d.name,d.folder ? `PC tasks · ${d.folder}` : 'Paired '+new Date(d.created).toLocaleString(),
         button(d.folder?'Change project':'Choose project',async()=>{await mobile('project',{id:d.id});await showSync();},'primary'));
       if(d.folder)row.append(button('Revoke tasks',async()=>{await mobile('project',{id:d.id,revoke:true});await showSync();}));
+      row.append(button(d.browser?'Stop browser sharing':'Share browser tabs',async()=>{
+        await mobile('browser',{id:d.id,enabled:!d.browser});await showSync();
+      }));
       row.append(button('Remove',async()=>{await mobile('remove',{id:d.id});await showSync();}));
       body.append(row);
     }

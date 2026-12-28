@@ -118,7 +118,7 @@ public final class Main extends Activity {
                 catch(RuntimeException e){notice("Keep Zodex open for approval requests.");}
             });}
             @JavascriptInterface public void request(int key,String route,String json){
-                if(!route.matches("list|chat|task|send|stop|review"))return;
+                if(!route.matches("list|chat|task|send|stop|review|archive|browser|file"))return;
                 pool.execute(()->{
                     String data;
                     try{data=c.post(route,new JSONObject(json)).toString();}
