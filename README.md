@@ -18,29 +18,23 @@
   <a href="docs/VERIFY.md">Build from source</a>
 </p>
 
+![Zodex Desktop demo](docs/demo.gif)
+
 ## What this fork adds
 
 The biggest difference from [original Zodex](https://github.com/C00lkidReal/Zodex) is how you can work away from the desktop. **Your PC runs the coding agent and keeps the provider key.** Each paired phone gets its own navigation, drafts, and permissions.
 
 ### 01 · Build from Android
 
-![Illustration: an Android chat requests a landing page, the PC builds it, and the phone opens a project preview.](docs/showcase/mobile.gif)
-
 Enable **PC builds** for a paired phone to give each new build chat a project folder. Expand **Tools used** to inspect commands and results, then open the site in the phone’s browser. Recent builds appear under **Mobile chats** in the Windows sidebar.
 
 ### 02 · Review a restore before changing files
-
-![Illustration: save a checkpoint, inspect a CSS diff, and confirm the reviewed restore.](docs/showcase/restore.gif)
 
 Open **Workspace → Checkpoints** in an idle local chat. **Resume copy** branches the conversation without changing the saved checkpoint. If you included project files, **Preview restore** shows the affected paths and diff. A change after review requires a fresh preview.
 
 ### 03 · Follow the work without a chorus of alerts
 
-![Illustration: two subagents finish silently and the parent task sends one completion alert.](docs/showcase/agents.gif)
-
 Open **Workspace → Agents** to see parent chats, elapsed time, and reported tokens. Open a thread or stop an active turn from the dashboard. Child completions stay silent; questions and errors still alert you.
-
-<sub>These animated walkthroughs use illustrated screens and sample project data.</sub>
 
 | Also in this fork | Where to find it |
 | --- | --- |
