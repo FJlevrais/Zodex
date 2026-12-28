@@ -1,4 +1,5 @@
 import { agents, context, localDay, record } from './metrics.mjs';
+import qrcode from './qrcode.mjs';
 
 const desktop = window.zodexDesktop;
 const number = n => n.toLocaleString();
@@ -84,14 +85,109 @@ message.setAttribute('role', 'status');
 const header = node('header');
 header.append(node('h2', 'Workspace'), button('Close', () => panel.close()));
 panel.append(header, nav, body, message);
-const pages = { Agents: showAgents, Usage: showUsage, Checkpoints: showPoints, Updates: showUpdates };
+const pages = { Agents: showAgents, Usage: showUsage, Checkpoints: showPoints, Sync: showSync, Updates: showUpdates };
 for (const name of Object.keys(pages)) nav.append(button(name, () => openTab(name)));
 function openTab(name) {
+  if (tab === 'Sync') stopSyncView();
   tab = name;
   if (tab === 'Usage') selectedDay = localDay();
   for (const b of nav.children) b.setAttribute('aria-pressed', String(b.textContent === tab));
   pages[tab]();
   if (!panel.open) panel.showModal();
+}
+
+const mobile = (action, input) => desktop.mobile(action, input);
+let syncTimer, syncGeneration = 0, inviting = false;
+function stopSyncView() {
+  clearInterval(syncTimer); syncGeneration++;
+  if (inviting) mobile('cancel').catch(console.error);
+  inviting = false;
+}
+panel.addEventListener('close', stopSyncView);
+async function showSync() {
+  stopSyncView();
+  const generation = syncGeneration;
+  try {
+    const state = await mobile('status');
+    if (tab !== 'Sync' || generation !== syncGeneration) return;
+    const controls = node('div',null,'controls');
+    const name = node('input'); name.placeholder = 'Account name'; name.maxLength = 48;
+    const host = node('select'); host.title = 'Private network address';
+    const preferred = state.hosts.some(h=>h.ip===state.host) ? state.host : state.hosts.find(h=>/wi-?fi/i.test(h.label))?.ip;
+    for (const {ip,label} of state.hosts) host.add(new Option(`${label} · ${ip}`,ip,false,ip === preferred));
+    if (!state.name) controls.append(name);
+    if (!state.online) controls.append(host,button(state.name ? 'Start sharing' : 'Create & share', async () => {
+      await mobile('enable',{name:name.value,host:host.value}); await showSync();
+    },'primary'));
+    else controls.append(button('Pair Android', async () => {
+      const link = await mobile('invite');
+      if (generation !== syncGeneration) return;
+      inviting = true;
+      const qr = qrcode(0,'M'); qr.addData(link); qr.make();
+      const canvas = node('canvas'); const size = qr.getModuleCount();
+      canvas.width = canvas.height = (size+8)*4;
+      const ctx = canvas.getContext('2d'); ctx.fillStyle = 'white'; ctx.fillRect(0,0,canvas.width,canvas.height); ctx.fillStyle='black';
+      for (let y=0;y<size;y++) for (let x=0;x<size;x++) if (qr.isDark(y,x)) ctx.fillRect((x+4)*4,(y+4)*4,4,4);
+      const until = Date.now()+120000;
+      body.replaceChildren(block('Pair with '+state.name,'Scan with your phone camera or paste the link into Zodex. Private, single use, expires in two minutes.',button('Cancel',showSync)),canvas,
+        button('Copy pairing link',async()=>{ await navigator.clipboard.writeText(link); message.textContent='Pairing link copied.'; }));
+      clearInterval(syncTimer);
+      syncTimer = setInterval(async()=>{
+        if (Date.now()>until || (await mobile('status')).devices.length !== state.devices.length) {
+          if (generation === syncGeneration) showSync();
+        }
+      },2000);
+    },'primary'),button('Stop sharing',async()=>{ await mobile('disable'); await showSync(); }));
+    body.replaceChildren(block(state.name || 'Your desktop account',state.online ? `Online at ${state.host} · Keep Zodex open on this network.` : state.error || (state.hosts.length ? 'Choose your Wi-Fi or private VPN address.' : 'Connect to Wi-Fi or a private VPN first.')), controls,
+      node('p','Paired phones can read all Sync chats and use your desktop AI provider. No file tools or desktop control. Your regular chats stay private until copied.'));
+    if (!state.name) return;
+    for (const d of state.devices) body.append(block(d.name,'Paired '+new Date(d.created).toLocaleString(),button('Remove',async()=>{await mobile('remove',{id:d.id});await showSync();})));
+    const actions = node('div',null,'controls');
+    actions.append(button('New synced chat',()=>syncChat(), 'primary'));
+    if (chat()) actions.append(button('Copy current chat',async()=>{
+      const {thread} = await manager.readThread(activeId(),{includeTurns:true});
+      const messages = [];
+      for (const turn of thread.turns) for (const item of turn.items) {
+        if (item.type === 'userMessage') messages.push({role:'user',content:item.content.filter(i=>i.type==='text').map(i=>i.text).join('\n')});
+        if (item.type === 'agentMessage') messages.push({role:'assistant',content:item.text});
+      }
+      await mobile('copy',{title:thread.name || thread.preview,messages}); await showSync();
+    }));
+    body.append(actions);
+    for (const c of state.chats) body.append(block(c.title,c.working ? 'Replying…' : new Date(c.updated).toLocaleString(),button('Open',()=>syncChat(c.id)),button('Delete',async()=>{
+      const confirm = button('Delete for all devices',async()=>{await mobile('delete',{id:c.id});await showSync();});
+      stopSyncView(); body.replaceChildren(block(c.title,'This permanently deletes the synced copy.',button('Cancel',showSync),confirm));
+    })));
+    syncTimer = setInterval(async()=>{
+      if (busy || inviting || !state.online) return;
+      const next = await mobile('status');
+      if (generation === syncGeneration && JSON.stringify(next)!==JSON.stringify(state)) showSync();
+    },3500);
+  } catch (e) { message.textContent=e.message; }
+}
+async function syncChat(id) {
+  stopSyncView(); const generation = syncGeneration;
+  let chat = id ? await mobile('chat',{id}) : {messages:[]};
+  if (generation !== syncGeneration) return;
+  const log = node('div',null,'sync-log'), input = node('textarea'); input.placeholder='Message your desktop AI'; input.maxLength=16000;
+  const send = button('Send',async()=>{
+    input.disabled=true; message.textContent='Waiting for your provider…';
+    try {
+      const next = await mobile('send',{id,text:input.value,revision:chat.messages.length});
+      if (generation === syncGeneration) { message.textContent=''; await syncChat(next.id); }
+    } finally { input.disabled=false; }
+  },'primary');
+  body.replaceChildren(block(chat.title || 'New synced chat','Text only · Shared with paired devices', button('Back',showSync)),log,input,send);
+  function draw() {
+    log.replaceChildren(...chat.messages.map(m=>block(m.role==='user'?'You':'Zodex',m.content)));
+    log.scrollTop=log.scrollHeight;
+  }
+  draw(); input.focus();
+  if (id) syncTimer=setInterval(async()=>{
+    if (busy) return;
+    try { const next=await mobile('chat',{id}); if (generation===syncGeneration && next.messages.length!==chat.messages.length) { chat=next; draw(); } }
+    catch (e) { if (generation===syncGeneration) {stopSyncView(); message.textContent=e.message;} }
+  },3500);
 }
 function visit(id) {
   panel.close(); history.pushState({}, '', '/local/' + encodeURIComponent(id));

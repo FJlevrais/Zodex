@@ -2,6 +2,7 @@ let e=require(`electron`);var t=`codex_desktop:mcp-app-sandbox-host-message`,n=`
 if (process.isMainFrame) {
   const { contextBridge, ipcRenderer } = require('electron');
   contextBridge.exposeInMainWorld('zodexDesktop', {
+    mobile: (action, input) => ipcRenderer.invoke('zodex:mobile', action, input),
     working: (active, running) => ipcRenderer.send('zodex:working', !!active, !!running),
     snapshot: cwd => ipcRenderer.invoke('zodex:snapshot', cwd),
     preview: (cwd, id) => ipcRenderer.invoke('zodex:preview', cwd, id),

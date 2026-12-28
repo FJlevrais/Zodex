@@ -203,7 +203,20 @@ function taskbar(nativeImage) {
   };
 }
 
-function register({ ipcMain, dialog, app, BrowserWindow, nativeImage }, sky) {
+function register({ ipcMain, dialog, app, BrowserWindow, nativeImage }, sky, settings) {
+  let sync;
+  const ready = app.whenReady().then(async () => {
+    const { createSync, reply } = require('./mobile.cjs');
+    sync = createSync({dir:process.env.CODEX_HOME, answer:messages => reply(settings,messages)});
+    await sync.ready;
+  });
+  ready.catch(err => console.error('Mobile sync unavailable', err));
+  ipcMain.handle('zodex:mobile', async (event, action, input) => {
+    const frame = event.senderFrame;
+    if (!frame || frame !== event.sender.mainFrame || !frame.url.startsWith('app://-/')) throw Error('Invalid app window.');
+    await ready;
+    return sync.local(action, input);
+  });
   const spinner = globalThis.zodexSpinner = taskbar(nativeImage);
   const working = new WeakSet();
   const observed = new WeakSet();
@@ -228,7 +241,7 @@ function register({ ipcMain, dialog, app, BrowserWindow, nativeImage }, sky) {
     else spinner.stop(win);
   });
   globalThis.zodexCloseWindow = closeHandler({ app, dialog }, () =>
-    BrowserWindow.getAllWindows().some(win => working.has(win.webContents)) || globalThis.zyloRetries?.busy() || sky?.isBusy());
+    sync?.busy() || BrowserWindow.getAllWindows().some(win => working.has(win.webContents)) || globalThis.zyloRetries?.busy() || sky?.isBusy());
   let busy = false;
   const handle = (action, fn) => ipcMain.handle('zodex:' + action, async (event, ...args) => {
     const frame = event.senderFrame;

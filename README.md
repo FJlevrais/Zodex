@@ -4,6 +4,12 @@
 
 <h1 align="center">Zodex Desktop</h1>
 
+## [Download Zodex Android](https://github.com/FJlevrais/Zodex/releases/download/android-1/Zodex-Android-1.apk)
+
+Android 9 or newer. Open **Workspace → Sync** on the current Windows build. Choose a name and your **Wi-Fi** address (or **Tailscale** on both devices), then **Create & share → Pair Android**. Scan the QR with your camera or paste the private link into the app. Use a fresh link for each device.
+
+Start a **New synced chat** from either device. To continue a regular chat, open it on desktop and use **Sync → Copy current chat**. This creates an independent text-only conversation; the original stays private. Keep Zodex open on the PC. [Setup, updates and building Android](docs/ANDROID.md)
+
 ## Workspace · 2.2.1 (FJlevrais fork)
 
 Open **Workspace** above the sidebar account row. This fork adds:

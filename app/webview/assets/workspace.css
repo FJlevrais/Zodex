@@ -45,3 +45,7 @@
 #zx-workspace :is(pre,.file-list) {max-height:32vh; overflow:auto; user-select:text; padding:12px; border-radius:10px; background:var(--tint); margin:12px 0; font:12px/1.55 Consolas,monospace; white-space:pre}
 #zx-workspace .file-list {max-height:16vh; white-space:pre-wrap; overflow-wrap:anywhere}
 #zx-workspace input[type=checkbox] {appearance:auto;vertical-align:middle}
+#zx-workspace canvas {display:block;margin:16px auto;max-width:100%;height:auto}
+#zx-workspace .sync-log {max-height:40vh;overflow:auto;user-select:text}
+#zx-workspace .sync-log small {white-space:pre-wrap;font-size:14px;opacity:1}
+#zx-workspace textarea {width:100%;min-height:70px;border:1px solid var(--line);background:var(--tint);color:inherit;border-radius:12px;padding:12px;margin:10px 0;resize:vertical}

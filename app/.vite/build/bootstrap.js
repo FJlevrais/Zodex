@@ -29,7 +29,7 @@
       }
     } catch (e) {}
     const sky = require('./skydive.cjs');
-    try { require('./workspace.cjs').register(require('electron'), sky); }
+    try { require('./workspace.cjs').register(require('electron'), sky, readSettings); }
     catch (error) { console.error('Zodex workspace unavailable', error); }
     var cfgPath = path.join(dir, 'config.toml');
     var profPath = path.join(dir, 'zylo-settings.json');

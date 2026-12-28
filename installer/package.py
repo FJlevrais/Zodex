@@ -14,11 +14,11 @@ index.html main.cjs OpenSky-LICENSE plan.cjs pointer.html preload.cjs speech.cjs
 uia.py vision.cjs voice.js'''.split()
 EMBEDDED = {'.vite/build/skydive.cjs': ROOT/'sky/main.cjs', '.vite/build/brain.cjs': ROOT/'sky/brain.cjs'}
 MODULES = list(EMBEDDED) + ['webview/index.html'] + ['.vite/build/' + name for name in
-    'bootstrap.js main-CMg-5md_.js src-DBVh5FZA.js preload.js workspace.cjs'.split()] + ['webview/assets/' + name for name in
+    'bootstrap.js main-CMg-5md_.js src-DBVh5FZA.js preload.js workspace.cjs mobile.cjs'.split()] + ['webview/assets/' + name for name in
     '''commands.js composer-CQBq_Awk.js dropdown-Cq1gji_m.js flower.svg local-remote-selection-DRnEOc8g.js
     model-and-reasoning-dropdown-Dck20oeZ.js model-list-filter-BOpqDcyc.js picker.css picker.js
     thread-app-shell-chrome-Cuq8EJLE.js thread-context-inputs-B6tQCr7t.js
-    zylo-settings.js zodex-release.js metrics.mjs workspace.mjs workspace.css thread-startup.mjs'''.split()]
+    zylo-settings.js zodex-release.js metrics.mjs workspace.mjs workspace.css thread-startup.mjs qrcode.mjs'''.split()]
 
 
 def digest(data):
@@ -35,7 +35,7 @@ def rebuild(raw):
     changes = {}
     for name in MODULES:
         changes[name] = EMBEDDED.get(name, ROOT / 'app' / name).read_bytes()
-        if name in EMBEDDED:
+        if name.startswith('.vite/build/'):
             header['files']['.vite']['files']['build']['files'].setdefault(name.split('/')[-1], {})
         if name.startswith('webview/assets/'):
             assets.setdefault(name.split('/')[-1], {})
