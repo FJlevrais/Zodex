@@ -18,6 +18,7 @@ public final class Main extends Activity {
     final ExecutorService pool=Executors.newFixedThreadPool(3);
     FrameLayout root;
     WebView web;
+    SiteBrowser site;
     Connection account;
     JSONObject update;
     boolean checking;
@@ -40,6 +41,7 @@ public final class Main extends Activity {
         check(false);
     }
     void pair(String link){
+        closeSite();
         root.removeAllViews();
         if(web!=null){web.destroy();web=null;}
         ScrollView scroll=new ScrollView(this);root.addView(scroll);
@@ -94,6 +96,11 @@ public final class Main extends Activity {
             }
             @JavascriptInterface public void settings(){ui.post(()->{if(web==view)menu();});}
             @JavascriptInterface public void closeApp(){ui.post(()->{if(web==view)moveTaskToBack(true);});}
+            @JavascriptInterface public void preview(String id){ui.post(()->{
+                if(web!=view||site!=null||!id.matches("[a-f0-9-]{36}"))return;
+                getSystemService(android.view.inputmethod.InputMethodManager.class).hideSoftInputFromWindow(view.getWindowToken(),0);
+                site=new SiteBrowser(Main.this,c,id);root.addView(site);view.setVisibility(View.GONE);
+            });}
             @JavascriptInterface public void pickFile(String id){ui.post(()->{
                 if(web!=view)return;fileChat=id;
                 try{startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"),14);}
@@ -191,8 +198,13 @@ public final class Main extends Activity {
             if(words!=null && !words.isEmpty())web.evaluateJavascript("dictated("+JSONObject.quote(words.get(0))+")",null);
         }
     }
-    @Override protected void onResume(){super.onResume();if(web!=null){web.onResume();web.evaluateJavascript("window.refresh && refresh()",null);}}
-    @Override protected void onPause(){if(web!=null)web.onPause();super.onPause();}
-    @Override protected void onDestroy(){root.removeAllViews();if(web!=null){web.destroy();web=null;}pool.shutdownNow();super.onDestroy();}
-    @Override public void onBackPressed(){if(web!=null)web.evaluateJavascript("back()",null);else super.onBackPressed();}
+    void closeSite(){
+        if(site==null)return;
+        root.removeView(site);site.dispose();site=null;
+        if(web!=null){web.setVisibility(View.VISIBLE);web.evaluateJavascript("refresh()",null);}
+    }
+    @Override protected void onResume(){super.onResume();if(site!=null)site.page.onResume();if(web!=null){web.onResume();web.evaluateJavascript("window.refresh && refresh()",null);}}
+    @Override protected void onPause(){if(site!=null)site.page.onPause();if(web!=null)web.onPause();super.onPause();}
+    @Override protected void onDestroy(){closeSite();root.removeAllViews();if(web!=null){web.destroy();web=null;}pool.shutdownNow();super.onDestroy();}
+    @Override public void onBackPressed(){if(site!=null)site.back();else if(web!=null)web.evaluateJavascript("back()",null);else super.onBackPressed();}
 }

@@ -79,7 +79,7 @@ body.themed[data-mode=mesh]{background:radial-gradient(ellipse at 80% 12%,#bdf8e
 <h3><span>Chats</span><button id="create" aria-label="New chat"><svg><use href="#i-new"/></svg></button></h3><div id="chats"></div></section>
 <button id="prefs"><svg><use href="#i-settings"/></svg>Settings</button><button id="workspace">❖　Workspace</button></aside>
 <main class="empty"><nav><button id="compose" aria-label="New chat"><svg><use href="#i-new"/></svg></button><button id="history" aria-label="Chats"><svg><use href="#i-chat"/></svg></button></nav>
-<div id="thread"></div><div id="dock"><h1>What should we work on?</h1><button hidden id="alert">Review request</button><div id="activity"><button hidden id="context"></button><button hidden id="agents"></button><button hidden id="images"></button><button hidden id="files"></button></div><div id="status" role="status"></div>
+<div id="thread"></div><div id="dock"><h1>What should we work on?</h1><button hidden id="alert">Review request</button><div id="activity"><button hidden id="site">◉ Preview site</button><button hidden id="context"></button><button hidden id="agents"></button><button hidden id="images"></button><button hidden id="files"></button></div><div id="status" role="status"></div>
 <div id="box"><textarea rows="2" maxlength="16000" placeholder="Ask Codex anything" aria-label="Message"></textarea>
 <div class="bar"><button id="plus" aria-label="Add text"><svg><use href="#i-plus"/></svg></button><button id="permission" aria-label="Permissions"><svg><use href="#i-hand"/></svg><span>Chat only</span>⌄</button><div class="spacer"></div>
 <button id="model" class="glass"><span class="truncate">Desktop default</span><span id="effort"></span>⌄</button><button id="mic" aria-label="Dictate"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="9" y="3" width="6" height="12" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg></button><button id="go" aria-label="Send"><svg><use href="#i-send"/></svg></button></div></div>
@@ -288,7 +288,9 @@ function approve(r){
   el(m,'button',r.questions?'Skip':'Deny',()=>decide(false)).className='deny';
 }
 const arrow=$('#go').innerHTML;
+$('#site').onclick=()=>Phone.preview(chat.id);
 function draw(){
+  $('#site').hidden=!chat.id||!chat.location||!chat.project;
   const ctx=chat.context,pct=ctx?.capacity?Math.min(100,Math.round(100*ctx.used/ctx.capacity)):null;
   $('#context').hidden=!ctx;$('#context').textContent=pct==null?(ctx?.used||0).toLocaleString()+' tokens':pct+'% context';$('#context').style.setProperty('--used',(pct||0)+'%');
   const agents=chat.agents||[],images=chat.files?.filter(f=>f.mime)||[];

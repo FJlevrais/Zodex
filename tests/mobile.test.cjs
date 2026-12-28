@@ -172,6 +172,14 @@ test('pair once, sync across devices, reject stale writes, persist and revoke', 
   assert.equal(site.location,running.folder);
   assert.equal(running.messages.at(-2).content,'Reply to Desktop');
   fs.writeFileSync(path.join(running.folder,'index.html'),'portfolio');
+  const preview=(asset,token=first.token)=>post('preview',{id:site.id,path:asset},token);
+  fs.writeFileSync(path.join(running.folder,'site.css'),'body{color:red}');
+  assert.equal((await preview('/')).mime,'text/html');
+  assert.equal(Buffer.from((await preview('/site.css')).data,'base64').toString(),'body{color:red}');
+  assert.equal((await preview('/',second.token)).status,403);
+  assert.equal((await preview('/.env')).status,404);
+  assert.equal((await preview('/../index.html')).status,404);
+  assert.equal((await preview('/missing.png')).status,404);
   running.resolve('Created index.html');
   const follow=await post('task',{...build,id:site.id,text:'Make it blue',revision:site.messages.length+1},first.token);
   assert.equal(follow.location,site.location);
@@ -183,6 +191,7 @@ test('pair once, sync across devices, reject stale writes, persist and revoke', 
   assert.deepEqual(fs.readdirSync(running.folder),[]);
   running.resolve('Done');
   await sync.local('project',{id:phone.id});
+  assert.equal((await preview('/')).status,403);
   assert.equal((await post('task',build,first.token)).status,403);
   await sync.local('remove',{id:state.devices[0].id});
   assert.equal((await post('list',{},first.token)).status,401);

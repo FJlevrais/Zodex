@@ -334,6 +334,42 @@ function desktopHistory(dir){
   };
 }
 
+const webTypes=new Map(Object.entries({
+  '.html':'text/html','.htm':'text/html','.css':'text/css','.js':'text/javascript','.mjs':'text/javascript',
+  '.png':'image/png','.jpg':'image/jpeg','.jpeg':'image/jpeg','.webp':'image/webp','.gif':'image/gif',
+  '.svg':'image/svg+xml','.ico':'image/x-icon','.avif':'image/avif','.woff':'font/woff','.woff2':'font/woff2','.ttf':'font/ttf'
+}));
+async function siteAsset(chat,device,pathname){
+  if(!chat?.location||chat.owner!==device.id||!device.grant||chat.grant!==device.grant)fail('This project is no longer shared.',403);
+  const base=device.managed?path.join(device.folder,chat.project):device.folder;
+  if(base!==chat.location||await fs.promises.realpath(base)!==base)fail('Project unavailable.',404);
+  if(typeof pathname!=='string'||pathname.length>1000||!pathname.startsWith('/'))fail('Invalid page.',400);
+  const parts=pathname.slice(1).split('/');
+  if(!parts.at(-1))parts[parts.length-1]='index.html';
+  if(parts.some(p=>!p||p.startsWith('.')||/[\\:\x00-\x1f]|[. ]$/.test(p)||/^(node_modules|vendor|\.git)$/i.test(p)))fail('Page unavailable.',404);
+  const mime=webTypes.get(path.extname(parts.at(-1)).toLowerCase());
+  if(!mime)fail('Unsupported preview file.',404);
+  // Existing projects expose only built web output, never the repository root.
+  const candidates=device.managed?['dist','build','out','','public']:['dist','build','out','public'];
+  let root;
+  for(const sub of candidates){
+    const dir=path.join(base,sub),entry=path.join(dir,'index.html');
+    if(await fs.promises.realpath(entry).catch(()=>null)===entry){root=dir;break;}
+  }
+  if(!root)fail('No index.html yet. Ask the agent to build the site first.',404);
+  const file=path.join(root,...parts);
+  if(!file.startsWith(root+path.sep)||await fs.promises.realpath(file).catch(()=>null)!==file)fail('Page unavailable.',404);
+  const handle=await fs.promises.open(file,'r');
+  try{
+    const stat=await handle.stat();
+    if(!stat.isFile()||stat.nlink!==1||stat.size>8*1024*1024)fail('Preview requires regular files up to 8 MB.',413);
+    const buffer=Buffer.alloc(stat.size);
+    const {bytesRead}=await handle.read(buffer,0,stat.size,0);
+    if(bytesRead!==stat.size)fail('File changed. Refresh preview.',409);
+    return {mime,data:buffer.toString('base64')};
+  }finally{await handle.close()}
+}
+
 function createSync({ dir, answer, builds=path.join(dir,'builds'), browser=async()=>({tabs:[]}), settings=()=>({}), hosts = addresses, listenPort = port, funnel = openFunnel, task = runTask }) {
   const root = path.join(dir, 'mobile');
   const accountFile = path.join(root, 'account.json');
@@ -526,6 +562,12 @@ function createSync({ dir, answer, builds=path.join(dir,'builds'), browser=async
     }
     const device = /^Bearer [a-f0-9]{64}$/.test(auth) && account.devices.find(d => d.hash === hash(auth.slice(7)));
     if (!device) fail('Pair this device again.',401);
+    if(url==='/preview'){
+      const chat=chats.get(body.id);
+      const result=await siteAsset(chat,device,body.path);
+      if(!account.devices.some(d=>d.id===device.id&&d.grant===device.grant)||!chats.has(body.id))fail('Project sharing ended.',403);
+      return result;
+    }
     if(url==='/browser'){
       if(!device.browser)fail('Enable browser previews for this phone in Workspace → Sync.',403);
       const result=await browser(body.tab);

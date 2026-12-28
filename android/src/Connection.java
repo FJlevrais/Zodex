@@ -77,7 +77,7 @@ final class Connection {
         try {
             try(OutputStream out=c.getOutputStream()){out.write(bytes);}
             int status=c.getResponseCode();
-            JSONObject result=new JSONObject(read(status==200?c.getInputStream():c.getErrorStream(),4000000));
+            JSONObject result=new JSONObject(read(status==200?c.getInputStream():c.getErrorStream(),action.equals("preview")?11200000:4000000));
             if(status!=200) throw new IOException(result.optString("error","Desktop error "+status));
             return result;
         } finally {c.disconnect();}
