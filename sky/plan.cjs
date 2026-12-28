@@ -15,8 +15,12 @@ function normalizeAction(raw){
   if(name==='open_dm'||name==='discord_dm'){out.name='open_dm';out.friend=resolveFriend(raw.friend||raw.displayName||raw.user||'')}
   if(name==='search_files'){out.query=raw.query==null?(raw.text==null?'':String(raw.text)):String(raw.query)}
   if(name==='type')out.text=raw.text==null?'':String(raw.text)
-  if(name==='press')out.key=String(raw.key||raw.keys||'')
-  if(name==='hotkey')out.combo=String(raw.combo||raw.keys||'')
+  if(name==='press'||name==='hotkey'){
+    const keys=raw.combo||raw.keys||raw.key||''
+    const key=(Array.isArray(keys)?keys.join('+'):String(keys)).trim()
+    if(name==='hotkey'||key.includes('+')){out.name='hotkey';out.combo=key}
+    else out.key=key
+  }
   if(name==='wait'){const s=Number(raw.seconds??raw.amount??1);out.seconds=Number.isFinite(s)?Math.min(30,Math.max(0,s)):1}
   if(name==='double_click'&&out.count==null)out.count=2
   if(name==='right_click')out.button='right'
@@ -28,11 +32,12 @@ function prepareActions(rawActions,toPhysical){
   for(const raw of Array.isArray(rawActions)?rawActions:[]){
     if(!raw||typeof raw!=='object')continue
     const action=normalizeAction(raw)
-    const point=Array.isArray(action.point)?action.point:null
+    const point=action.point??(action.x!=null||action.y!=null?[action.x,action.y]:null)
     if(action.name==='click'||action.name==='double_click'||action.name==='right_click'||action.name==='move_mouse'){
-      if(point&&typeof toPhysical==='function'){
-        const phys=toPhysical(point)
-        if(phys){action.x=phys.x;action.y=phys.y}
+      if(point!=null){
+        const phys=Array.isArray(point)&&point.length===2&&point.every(n=>Number.isFinite(n)&&n>=0&&n<=1000)&&toPhysical?.(point)
+        if(!phys)throw Error('Invalid screen point')
+        action.point=point;action.x=phys.x;action.y=phys.y
       }
     }
     if(action.name==='drag'){
@@ -40,7 +45,8 @@ function prepareActions(rawActions,toPhysical){
       const to=Array.isArray(action.to)?action.to:(Array.isArray(action.to_point)?action.to_point:null)
       const p1=from&&typeof toPhysical==='function'?toPhysical(from):null
       const p2=to&&typeof toPhysical==='function'?toPhysical(to):null
-      if(p1&&p2){action.x1=p1.x;action.y1=p1.y;action.x2=p2.x;action.y2=p2.y}
+      if(!p1||!p2)throw Error('Invalid drag points')
+      action.x1=p1.x;action.y1=p1.y;action.x2=p2.x;action.y2=p2.y
     }
     mapped.push(action)
   }

@@ -185,13 +185,15 @@ for _i in range(1, 25):
 EXTENDED_KEYS = {0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27, 0x28, 0x2D, 0x2E, 0x2C, 0x5B, 0x5C, 0x5D, 0x90}
 
 DEFAULT_DELAY_MS = int(os.environ.get('SKY_TYPE_DELAY_MS', '4') or '4')
+ACTION_SPEED = 1
 FRIEND_DELAY_MS = int(os.environ.get('SKY_FRIEND_DELAY_MS', '6') or '6')
 
 
 def _send(inputs):
     n = len(inputs)
     arr = (INPUT * n)(*inputs)
-    user32.SendInput(n, arr, ctypes.sizeof(INPUT))
+    if user32.SendInput(n, arr, ctypes.sizeof(INPUT)) != n:
+        raise RuntimeError('Windows blocked input. Check the target window and its permissions.')
 
 
 def _key_input(vk=0, scan=0, flags=0):
@@ -246,24 +248,27 @@ def parse_combo(combo):
 
 def hotkey(combo):
     keys = parse_combo(combo)
-    for vk in keys:
-        key_down(vk)
-        time.sleep(0.012)
-    for vk in reversed(keys):
-        key_up(vk)
-        time.sleep(0.010)
+    # Submit both halves together so cancellation cannot strand a modifier.
+    _send([_key_input(vk, user32.MapVirtualKeyW(vk, 0), _vk_flag(vk) | flag)
+           for seq, flag in ((keys, 0), (reversed(keys), KEYEVENTF_KEYUP)) for vk in seq])
 
 
-def type_text(text, delay_ms=None):
+def check_focus(hwnd):
+    if hwnd and user32.GetForegroundWindow() != hwnd:
+        raise RuntimeError('The target window lost focus. Click the field again before typing.')
+
+
+def type_text(text, delay_ms=None, hwnd=None):
     if text is None:
         return
     delay = DEFAULT_DELAY_MS if delay_ms is None else max(0, int(delay_ms))
-    slow = delay > 6
+    slow = delay > 0
     sleep_s = delay / 1000.0 if slow else 0.0
     buf = []
 
     def flush():
         if buf:
+            check_focus(hwnd)
             _send(buf)
             buf.clear()
 
@@ -272,6 +277,7 @@ def type_text(text, delay_ms=None):
             continue
         if ch == '\n':
             flush()
+            check_focus(hwnd)
             press_key('enter')
             if sleep_s:
                 time.sleep(sleep_s)
@@ -281,11 +287,10 @@ def type_text(text, delay_ms=None):
             unit = data[i] | (data[i + 1] << 8)
             buf.append(_key_input(0, unit, KEYEVENTF_UNICODE))
             buf.append(_key_input(0, unit, KEYEVENTF_UNICODE | KEYEVENTF_KEYUP))
-            if slow:
-                flush()
-                time.sleep(sleep_s)
-            elif len(buf) >= 32:
-                flush()
+        if slow or len(buf) >= 32:
+            flush()
+        if slow:
+            time.sleep(sleep_s)
     flush()
 
 
@@ -319,19 +324,36 @@ def sky_position():
 def move_cursor(x, y, duration_ms=110):
     """Glide Skydive's own cursor overlay to a physical screen point."""
     _emit_sky(x, y, False)
-    time.sleep(max(0.03, min(0.5, float(duration_ms) / 1000.0)))
+    time.sleep(max(0.03, min(0.5, float(duration_ms) / 1000.0 / ACTION_SPEED)))
 
 
 def click_at(x, y, count=1, button='left'):
-    """Glide Skydive's cursor onto a point, click it with real mouse messages/UIA."""
+    """Use the Windows input queue so clicks also activate the target field."""
     import uia
     x = int(round(float(x)))
     y = int(round(float(y)))
     _emit_sky(x, y, True)
-    time.sleep(0.11)
-    res = uia.activate_point(x, y, button, count)
-    time.sleep(0.02)
-    return res
+    time.sleep(0.11 / ACTION_SPEED)
+    flags = {'left': (MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP),
+             'right': (MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP),
+             'middle': (MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP)}[button.lower()]
+    hwnd = uia._root_hwnd(uia.user32.WindowFromPoint(wt.POINT(x, y)))
+    if not hwnd or not user32.SetCursorPos(x, y):
+        raise RuntimeError('Click target unavailable')
+    events = []
+    for flag in flags * max(1, min(2, int(count))):
+        item = INPUT()
+        item.type = INPUT_MOUSE
+        item.u.mi.dwFlags = flag
+        events.append(item)
+    pos = wt.POINT()
+    if not user32.GetCursorPos(ctypes.byref(pos)) or (pos.x, pos.y) != (x, y):
+        raise RuntimeError('Pointer moved before the click')
+    _send(events)
+    deadline = time.monotonic() + 0.4
+    while user32.GetForegroundWindow() != hwnd and time.monotonic() < deadline:
+        time.sleep(0.015)
+    return {'ok': True, 'message': 'Clicked', 'focusWindow': hwnd}
 
 
 def ui_click_entry(res, mode=None, count=1, button='left'):
@@ -1526,10 +1548,7 @@ def click_named(target, count=1, button='left'):
         if not text_res.get('ok'):
             return {'ok': False, 'message': text_res.get('message') or ('Could not find %s' % text)}
         return click_at(text_res['x'], text_res['y'], count, button)
-    if (button or 'left').lower() == 'right':
-        return click_at(res['x'], res['y'], 1, 'right')
-    out = ui_click_entry(res, count=count)
-    return {'ok': bool(out.get('ok', True)), 'message': out.get('message', 'Clicked %s' % text)}
+    return click_at(res['x'], res['y'], count, button)
 
 
 def dispatch(action):
@@ -1602,8 +1621,18 @@ def dispatch(action):
             return hangup_discord()
         if name in ('search_files', 'searchfiles', 'find_files'):
             return search_files(action.get('query') or action.get('text'))
+        if name in ('type', 'press', 'hotkey'):
+            hwnd = action.get('focusWindow') or user32.GetForegroundWindow()
+            if action.get('focusApp'):
+                import uia
+                target = uia.lookup('window', action['focusApp'])
+                if not target.get('foreground') or target.get('hwnd') != hwnd:
+                    raise RuntimeError('The requested app is not in front. Focus it and try again.')
+            if not hwnd:
+                raise RuntimeError('No active window for keyboard input')
+            check_focus(hwnd)
         if name == 'type':
-            type_text(action.get('text'), action.get('delay_ms'))
+            type_text(action.get('text'), round(14 / ACTION_SPEED), hwnd)
             return {'ok': True, 'message': 'Typed text'}
         if name == 'press':
             press_key(str(action.get('key') or ''))
@@ -1620,7 +1649,7 @@ def dispatch(action):
                 res = click_named(action.get('target'), count, button)
             else:
                 res = click_at(sky_position()[0], sky_position()[1], count, button)
-            return {'ok': bool(res.get('ok', True)), 'message': 'Clicked' if res.get('ok', True) else res.get('message', 'Click failed')}
+            return res
         if name in ('click_current', 'click_here'):
             sx, sy = sky_position()
             res = click_at(sx, sy, action.get('count', 1), action.get('button', 'left'))
@@ -1633,7 +1662,7 @@ def dispatch(action):
                 res = click_named(action.get('target'), count, action.get('button', 'left'))
             else:
                 res = click_at(sky_position()[0], sky_position()[1], count, action.get('button', 'left'))
-            return {'ok': bool(res.get('ok', True)), 'message': 'Double-clicked' if res.get('ok', True) else res.get('message', 'Click failed')}
+            return res
         if name == 'right_click':
             if action.get('x') is not None and action.get('y') is not None:
                 res = click_at(action.get('x'), action.get('y'), 1, 'right')
@@ -1641,7 +1670,7 @@ def dispatch(action):
                 res = click_named(action.get('target'), 1, 'right')
             else:
                 res = click_at(sky_position()[0], sky_position()[1], 1, 'right')
-            return {'ok': bool(res.get('ok', True)), 'message': 'Right-clicked' if res.get('ok', True) else res.get('message', 'Click failed')}
+            return res
         if name == 'scroll':
             res = scroll(action.get('direction', 'down'), action.get('amount', 3))
             return res if isinstance(res, dict) else {'ok': True, 'message': 'Scrolled %s' % action.get('direction', 'down')}
@@ -1714,6 +1743,7 @@ def _run_actions(actions):
 
 
 def main():
+    global ACTION_SPEED
     if '--serve' in sys.argv:
         try:
             import uia
@@ -1727,6 +1757,8 @@ def main():
             req = None
             try:
                 req = json.loads(line)
+                speed = req.get('speed') if isinstance(req, dict) else None
+                ACTION_SPEED = speed if speed in (0.5, 1, 2, 4) else 1
                 if isinstance(req, dict) and isinstance(req.get('actions'), list):
                     out = _run_actions(req['actions'])
                 else:

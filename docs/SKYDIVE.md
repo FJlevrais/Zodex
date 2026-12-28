@@ -1,5 +1,9 @@
 # Skydive voice and Windows UI Automation
 
+In **Skydive → Action speed**, choose Slow (0.5×), Normal (1×), Fast (2×) or Turbo (4×). The selection is remembered locally for typed and microphone requests. It scales cursor animation, typing and gaps between actions. Explicit waits and AI response time are independent of this setting.
+
+For example: “Click the search field, replace its contents with blue flowers, then press Enter.” Keep the target visible on the display under the cursor. Direct clicks move the Windows pointer. If a clicked window loses focus, Skydive stops before sending further keyboard input.
+
 Use Windows x64, PowerShell 5.1 or later and `uv` on PATH for a fresh install. Run from the repository root as the Windows user who will use Skydive:
 
 ```powershell

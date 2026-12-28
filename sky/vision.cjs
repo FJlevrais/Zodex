@@ -84,10 +84,11 @@ async function capture(display,folder){
   // Fallback: grab the screen with Pillow (works even when Electron's capturer returns nothing).
   const py=process.env.SKY_PYTHON||path.join(process.env.LOCALAPPDATA||'','Programs','Python','Python312','python.exe')
   const file=path.join(folder,`sky-${require('crypto').randomUUID()}.jpg`)
-  const code="import sys\nfrom PIL import ImageGrab\nimg=ImageGrab.grab(all_screens=False)\nimg.convert('RGB').save(sys.argv[1],'JPEG',quality=90)"
+  const rect=screen.dipToScreenRect(null,display.bounds)
+  const code="import sys\nfrom PIL import ImageGrab\nimg=ImageGrab.grab(bbox=tuple(map(int,sys.argv[2:])),all_screens=True)\nimg.convert('RGB').save(sys.argv[1],'JPEG',quality=90)"
   await new Promise((resolve,reject)=>{
     let proc
-    try{proc=spawn(fs.existsSync(py)?py:'python',['-I','-c',code,file],{windowsHide:true})}catch(error){return reject(error)}
+    try{proc=spawn(fs.existsSync(py)?py:'python',['-I','-c',code,file,...[rect.x,rect.y,rect.x+rect.width,rect.y+rect.height].map(String)],{windowsHide:true})}catch(error){return reject(error)}
     let errText=''
     proc.stderr.setEncoding('utf8').on('data',chunk=>{errText+=chunk;if(errText.length>2000)errText=errText.slice(-2000)})
     proc.on('error',error=>reject(new Error('Screen capture failed: '+error.message)))
@@ -106,7 +107,8 @@ function moveRequested(text){
 
 function place(){
   if(!marker||marker.isDestroyed()||!position)return
-  marker.setPosition(Math.round(position.x)-3,Math.round(position.y)-3)
+  // Keep the marker outside the pixel Windows hit-tests for the click.
+  marker.setPosition(Math.round(position.x)+1,Math.round(position.y)+1)
   if(!marker.isVisible())marker.showInactive()
   try{marker.setAlwaysOnTop(true,'screen-saver');marker.moveTop()}catch{}
 }
@@ -127,20 +129,22 @@ async function createPointer(active=()=>true){
   if(window.isDestroyed())return null
   if(!topTimer)topTimer=setInterval(()=>{
     if(!marker||marker.isDestroyed()||!marker.isVisible())return
-    try{marker.setAlwaysOnTop(true,'screen-saver');marker.moveTop();marker.setPosition(Math.round(position.x)-3,Math.round(position.y)-3)}catch{}
+    try{place()}catch{}
   },250)
   if(activeCheck&&!activeCheck())return window
   place()
   return window
 }
 
+let speed=1
+function setSpeed(value){speed=value}
 function animateTo(x,y,click){
   if(!marker||marker.isDestroyed())return
   const start=position||{x,y}
   const target={x,y}
   clearInterval(glide)
   const began=Date.now()
-  const duration=80
+  const duration=80/speed
   const step=()=>{
     if(!marker||marker.isDestroyed())return clearInterval(glide)
     if(activeCheck&&!activeCheck())return clear()
@@ -203,8 +207,8 @@ async function point(display,coords,move,active){
   }
   if(!active()||!marker||marker.isDestroyed())return false
   moveTo(target.x,target.y,false)
-  if(move)await new Promise(resolve=>setTimeout(resolve,110))
+  if(move)await new Promise(resolve=>setTimeout(resolve,110/speed))
   return true
 }
 
-module.exports={clear,capture,moveRequested,point,begin,moveTo,movePhysical,physicalToDip,dipToPhysical}
+module.exports={setSpeed,clear,capture,moveRequested,point,begin,moveTo,movePhysical,physicalToDip,dipToPhysical}

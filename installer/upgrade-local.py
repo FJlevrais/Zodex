@@ -5,7 +5,7 @@ import os
 import struct
 import subprocess
 from pathlib import Path
-from package import CLOUD_QUERIES, EMBEDDED, MODULES, ROOT, SKY, digest, guard_cloud, rebuild
+from package import CLOUD_QUERIES, EMBEDDED, MODULES, ROOT, SKY, digest, prepare_module, rebuild
 
 
 def entries(data):
@@ -33,19 +33,29 @@ def main():
     previous = entries(original)
     if json.loads(previous('package.json'))['version'] != '26.616.81150' or b'Zodex' not in previous('.vite/build/bootstrap.js'):
         raise SystemExit('Not a compatible Zodex installation.')
+    known_assets = {
+        'actions.py': 'e0680aaf4d1e886043455d4cc9fb4df8eedf16696cb6b931c531976446363a1f',
+        'plan.cjs': 'a9de22fd3ae2c64f727dea1a5678bef94063483557d0d7a60f64cfc9d1c160b2',
+        'vision.cjs': '64b407eed7b7e60b736dcdb31fb9210b2c3678d3adf4f0e0022aabc5ccaa8b84',
+    }
+    assets = []
     for name in SKY:
         if ROOT / 'sky' / name in EMBEDDED.values():
             continue
-        if (resources / 'sky' / name).read_bytes() != (ROOT / 'sky' / name).read_bytes():
-            raise SystemExit('Incompatible Skydive files. Use the full distribution.')
+        path = resources / 'sky' / name
+        before, after = path.read_bytes(), (ROOT / 'sky' / name).read_bytes()
+        if before != after:
+            if digest(before) != known_assets.get(name):
+                raise SystemExit('Incompatible Skydive file: ' + name)
+            assets.append((path, before, after))
     updated = rebuild(original)
     read = entries(updated)
     verified = set(MODULES).union(CLOUD_QUERIES)
     for name in verified:
         source = EMBEDDED.get(name, ROOT / 'app' / name).read_bytes() if name in MODULES else previous(name)
-        if read(name) != guard_cloud(name, source):
+        if read(name) != prepare_module(name, source):
             raise SystemExit('Verification failed for ' + name)
-    if original == updated:
+    if original == updated and not assets:
         print('Already updated.')
         return
     print('Verified', len(verified), 'modules. SHA-256:', digest(updated))
@@ -65,7 +75,23 @@ def main():
     stage.write_bytes(updated)
     if stage.read_bytes() != updated:
         raise SystemExit('Staged package failed verification.')
-    stage.replace(target)
+    replaced = []
+    try:
+        for path, before, after in assets:
+            saved = path.with_name(path.name + '.' + digest(before)[:12] + '.bak')
+            if not saved.exists():
+                saved.write_bytes(before)
+            pending = path.with_suffix(path.suffix + '.next')
+            pending.write_bytes(after)
+            if saved.read_bytes() != before or path.read_bytes() != before or pending.read_bytes() != after:
+                raise SystemExit('Skydive asset verification failed: ' + path.name)
+            pending.replace(path)
+            replaced.append((path, before))
+        stage.replace(target)
+    except BaseException:
+        for path, before in reversed(replaced):
+            path.write_bytes(before)
+        raise
     print('Updated. Start Zodex normally. Backup:', backup)
 
 

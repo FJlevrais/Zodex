@@ -33,7 +33,24 @@ CLOUD_QUERIES = {
 }
 
 
-def guard_cloud(name, data):
+def prepare_module(name, data):
+    if name == '.vite/build/src-DBVh5FZA.js':
+        # Chrome's native host has a separate resolver from desktop chat. Only
+        # select the app's own package, never an arbitrary environment override.
+        changes = [
+            (b'function ZB(e){return LM(e.resourcesPath)??',
+             b'function ZB(e){return QB(e.resourcesPath,[`openai-cli`,`bin`,`codex.exe`])??LM(e.resourcesPath)??'),
+            # Leave enough time for the Windows performance counters to start.
+            (b'iR(e)],{encoding:`utf8`,env:QC(process.env),timeout:BL,maxBuffer:HL',
+             b'iR(e)],{encoding:`utf8`,env:QC(process.env),timeout:Math.max(BL,12000),maxBuffer:HL'),
+        ]
+        for original, replacement in changes:
+            if data.count(replacement) == 1:
+                continue
+            if data.count(original) != 1:
+                raise ValueError('Unsupported Windows desktop runtime')
+            data = data.replace(original, replacement)
+        return data
     if name not in CLOUD_QUERIES:
         return data
     query, fallback = CLOUD_QUERIES[name]
@@ -74,7 +91,7 @@ def rebuild(raw):
                     offset = start + int(entry['offset'])
                 if name in changes or name in CLOUD_QUERIES:
                     data = changes.pop(name) if name in changes else raw[offset:offset+entry['size']]
-                    data = guard_cloud(name, data)
+                    data = prepare_module(name, data)
                     entry['integrity'] = dict(algorithm='SHA256', hash=digest(data), blockSize=block,
                         blocks=[digest(data[pos:pos+block]) for pos in range(0,len(data),block)])
                 else:

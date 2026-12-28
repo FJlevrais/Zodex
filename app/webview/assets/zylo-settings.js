@@ -607,7 +607,13 @@ function skyBeta(){
   const screen=el('input',{type:'checkbox'});
   screen.checked=localStorage.getItem('skydive.includeScreen')!=='off';
   screen.onchange=()=>localStorage.setItem('skydive.includeScreen',screen.checked?'on':'off');
-  dialog.controls.before(input,el('label',{},[screen,' Send a screenshot of the display under the cursor to your AI']));
+  const speed=el('select',{class:'zy-input zy-select','aria-label':'Action speed',style:'width:auto'},[
+    new Option('Slow · 0.5×','0.5'),new Option('Normal · 1×','1'),new Option('Fast · 2×','2'),new Option('Turbo · 4×','4')]);
+  speed.value=localStorage.getItem('skydive.speed')||'1';
+  if(!speed.value)speed.value='1';
+  speed.onchange=()=>localStorage.setItem('skydive.speed',speed.value);
+  dialog.controls.before(input,el('label',{style:'display:flex;align-items:center;justify-content:space-between;gap:12px'},['Action speed',speed]),
+    el('label',{},[screen,' Send a screenshot of the display under the cursor to your AI']));
   let sending=false;
   async function send(voice){
     if(sending)return;
@@ -616,7 +622,7 @@ function skyBeta(){
     sending=true;
     try{
       if(!window.skyVoice)throw Error('Skydive is unavailable.');
-      const result=await window.skyVoice.control(voice?'ask':'type',{text:voice?'':text,screen:screen.checked});
+      const result=await window.skyVoice.control(voice?'ask':'type',{text:voice?'':text,screen:screen.checked,speed:Number(speed.value)});
       if(!voice&&!result)throw Error('Unable to open Skydive. Try again.');
       dialog.close();
     }catch(error){dialog.message.textContent=error.message;sending=false}

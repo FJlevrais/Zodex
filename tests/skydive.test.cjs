@@ -4,6 +4,18 @@ const fs=require('node:fs'),path=require('node:path'),os=require('node:os');
 const {PassThrough}=require('node:stream');
 const {EventEmitter}=require('node:events');
 
+test('click and keyboard plans map display coordinates and preserve shortcuts and text',()=>{
+  const {prepareActions}=require('../sky/plan.cjs');
+  const map=([x,y])=>({x:x*2-2000,y:y+80});
+  const plan=prepareActions([{name:'click',point:[400,200]},{name:'press',keys:['Ctrl','A']},
+    {name:'type_text',text:'Café 🎯'},{name:'press_key',key:'Enter'}],map);
+  assert.deepEqual([plan[0].x,plan[0].y],[-1200,280]);
+  assert.deepEqual(plan.map(a=>a.name),['click','hotkey','type','press']);
+  assert.deepEqual([plan[1].combo,plan[2].text,plan[3].key],['Ctrl+A','Café 🎯','Enter']);
+  for(const point of [[1001,10],[null,10],[0],[]])assert.throws(()=>prepareActions([{name:'click',point}],map));
+  assert.throws(()=>prepareActions([{name:'click',point:[400,200]}],()=>null));
+});
+
 test('screen questions pass the captured display to vision without running suggested desktop actions',async()=>{
   const source=fs.readFileSync(path.join(__dirname,'../sky/main.cjs'),'utf8');
   const display={id:9},events=[];

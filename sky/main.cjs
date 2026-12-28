@@ -61,13 +61,15 @@ function rememberPosition(){
   placedBounds=savedPosition={x,y}
   try{fs.writeFileSync(positionFile,JSON.stringify(savedPosition))}catch(error){console.warn('Could not save Skydive position',error.message)}
 }
-function toggle(target=null,withScreen=false,typed=''){
+function toggle(target=null,withScreen=false,typed='',speed=1){
   if(quitting||!overlay||overlay.isDestroyed()||(!typed&&Date.now()-last<350))return
   if(typed&&(phase==='listening'||phase==='busy'))throw Error('Finish or stop the current Skydive request first.')
   last=Date.now()
   if(phase==='listening')return overlay.webContents.send('sky-stop')
   if(phase==='busy')return close()
   dictation=target
+  prefs.speed=[0.5,1,2,4].includes(speed)?speed:1
+  vision.setSpeed?.(prefs.speed)
   vision.clear()
   const display=screen.getDisplayNearestPoint(screen.getCursorScreenPoint())
   selectedDisplay=withScreen&&!target?display:null
@@ -158,14 +160,14 @@ function runPython(action){
     let proc
     try{proc=startWorker()}catch(error){return resolve({ok:false,message:error.message})}
     const id=++workerSeq
-    const timeoutMs=action.name==='message'?95000:60000
+    const timeoutMs=action.name==='message'?95000:60000+(action.name==='type'?String(action.text||'').length*40:0)
     const timer=setTimeout(()=>{
       if(!workerPending.has(id))return
       failWorker(proc,'Action timed out')
     },timeoutMs)
     workerPending.set(id,{resolve,timer})
     try{
-      proc.stdin.write(JSON.stringify({id,action})+'\n',error=>{
+      proc.stdin.write(JSON.stringify({id,action,speed:prefs.speed})+'\n',error=>{
         if(error&&workerPending.has(id))failWorker(proc,error.message)
       })
     }catch(error){failWorker(proc,error.message)}
@@ -176,7 +178,8 @@ function pointToPhysical(display,point){
   if(!Array.isArray(point)||point.length!==2)return null
   const px=Number(point[0]),py=Number(point[1])
   if(!Number.isFinite(px)||!Number.isFinite(py)||px<0||py<0||px>1000||py>1000)return null
-  const current=(display&&screen.getAllDisplays().find(d=>d.id===display.id))||display||screen.getPrimaryDisplay()
+  const current=display&&screen.getAllDisplays().find(d=>d.id===display.id)
+  if(!current||JSON.stringify(current.bounds)!==JSON.stringify(display.bounds))return null
   const b=current.bounds
   const dip={x:b.x+Math.round(px*(b.width-1)/1000),y:b.y+Math.round(py*(b.height-1)/1000)}
   try{const p=screen.dipToScreenPoint(dip);if(p&&Number.isFinite(p.x)&&Number.isFinite(p.y))return p}catch{}
@@ -260,7 +263,7 @@ async function answer(bytes,typed='',signal){
       return close()
     }
     if(noScreen(text))display=null
-    const looking=visualQuestion(text)&&!/\b(?:and|then|please)\s+(?:click|open|move|type|scroll|close|press|drag|launch)\b/i.test(text)
+    const looking=visualQuestion(text)&&!/(?:^|\b(?:and|then|please|et|puis)\s+)(?:click|open|move|type|scroll|close|press|drag|launch|clique|tape|appuie|ouvre)\b/i.test(text)
     if(looking&&!display&&!noScreen(text))return show('answer','Enable the screenshot checkbox in Skydive so I can see your screen.')
     const earlyMoveTarget=looking?null:extractMoveTarget(text)
     if(earlyMoveTarget&&!/\b(click|double|right|type|press|open|close|scroll|drag|send|message|minimize|maximize)\b|нажми|клик|печатай|открой|закрой|напиши/i.test(text)){
@@ -322,15 +325,29 @@ async function answer(bytes,typed='',signal){
       rawActions=[{name:'move_mouse',target:moveTarget}]
       if(!parsed.reply||/^ok[.!]?$/i.test(parsed.reply.trim()))parsed.reply='Moving the mouse there.'
     }
-    const actions=plan.prepareActions(rawActions,point=>pointToPhysical(display,point))
+    failure='Cannot locate the target. Enable screen sharing and keep the target visible.'
+    const actions=plan.prepareActions(rawActions,point=>image&&pointToPhysical(display,point))
+    failure='Skydive could not complete the action.'
     report('turn "'+String(text).slice(0,120)+'" -> ['+actions.map(actionSummary).join(', ')+']')
     const hidden=actions.length>0
     if(hidden&&!overlay.isDestroyed())overlay.hide()
     if(actions.length)await vision.begin(()=>turn===generation)
     let reply=parsed.reply
     let failed=''
+    let focusWindow=null,focusApp=null,previous=null,lastPoint=null
     for(const action of actions){
+      if(previous&&previous!=='wait'&&action.name!=='wait')await new Promise(resolve=>setTimeout(resolve,180/(prefs.speed||1)))
       if(turn!==generation)return
+      previous=action.name
+      if(['click','double_click','right_click'].includes(action.name)&&!action.target&&action.x==null&&lastPoint)Object.assign(action,lastPoint)
+      lastPoint=action.name==='move_mouse'&&action.x!=null?{x:action.x,y:action.y}:null
+      if(['type','press','hotkey'].includes(action.name)){
+        action.focusWindow=focusWindow
+        action.focusApp=focusApp
+      }else if(action.name!=='wait'){
+        focusWindow=null
+        focusApp=['open','focus'].includes(action.name)?action.app:null
+      }
       show('busy',plan.actionLabel(action))
       let outcome
       if(action.name==='move_mouse'&&Array.isArray(action.point)&&display){
@@ -347,6 +364,7 @@ async function answer(bytes,typed='',signal){
         break
       }
       report('action '+actionSummary(action)+' -> ok')
+      if(outcome.focusWindow)focusWindow=outcome.focusWindow
       if(typeof outcome.reply==='string'&&outcome.reply.trim())reply=outcome.reply.trim()
     }
     if(turn!==generation)return
@@ -386,11 +404,11 @@ app.whenReady().then(async()=>{
     if(action==='type'){
       const text=typeof data?.text==='string'?data.text.trim():''
       if(!text||text.length>8000)throw Error('Enter a command of up to 8000 characters.')
-      return toggle(null,data.screen===true,text)
+      return toggle(null,data.screen===true,text,data.speed)
     }
     if(action==='dictate')return toggle(event.sender)
     if(action==='open-ready'){launchers.add(event.sender);return}
-    if(action==='ask')return toggle(null,data?.screen===true)
+    if(action==='ask')return toggle(null,data?.screen===true,'',data?.speed)
     if(action==='prefs')return prefs
     if(action==='shortcuts')return shortcuts(data)
     if(action==='devices')return overlay.webContents.executeJavaScript('listMicrophones()',true)
