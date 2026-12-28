@@ -161,12 +161,16 @@ function list(){
 }
 function notice(text='',error=false){$('#status').textContent=text;$('#status').className=error?'error':'';errorText=error?text:''}
 function resize(){input.style.height='auto';input.style.height=input.scrollHeight+'px'}input.oninput=resize;
-const draftKey=()=>chat.id||chat.grant||'new';
+const draftKey=()=>chat.id||chat.from||'new';
+function defaultMode(){
+  if(chat.id||chat.textOnly||chat.grant)return;
+  if(info.grant){chat.project=info.project;chat.grant=info.grant;draw()}
+}
 function openChat(c={},record=true){
   if(busy)return;
   drafts.set(draftKey(),input.value);
   if(record){past.push({id:chat.id,project:chat.project,grant:chat.grant,title:chat.title});future.length=0}
-  epoch++;chat={id:c.id||'',project:c.project,grant:c.grant,title:c.title,messages:[]};
+  epoch++;chat={id:c.id||'',project:c.project,grant:c.grant,title:c.title,textOnly:c.textOnly,from:c.from,messages:[]};defaultMode();
   input.value=drafts.get(draftKey())||'';notice();if(!wide.matches)side(false);resize();draw();list();refresh();
 }
 function travel(from,to){if(busy||!from.length)return;to.push({id:chat.id,project:chat.project,grant:chat.grant,title:chat.title});openChat(from.pop(),false)}
@@ -248,7 +252,15 @@ const levels={'':'Default',low:'Low',medium:'Medium',high:'High',xhigh:'Extra Hi
 const pretty=s=>s?s.replace(/^gpt-/,'GPT-').replace(/-([a-z])/g,(_,c)=>' '+c.toUpperCase()):'Desktop default';
 function selection(){$('#model span').textContent=pretty(model||info.model);$('#effort').textContent=effort?levels[effort]:''}
 $('#model').onclick=()=>menu('Model',[['Desktop default',()=>{model='';selection()},!model],...(info.models||[]).map(id=>[pretty(id),()=>{model=id;selection()},id===model]),['Reasoning  ·  '+levels[effort],()=>menu('Reasoning',Object.keys(levels).map(k=>[levels[k],()=>{effort=k;selection()},effort===k]))]]);
-function scope(){const rows=[['No project',()=>openChat(),!chat.project]];if(info.grant)rows.push([info.project,$('#project').onclick,chat.grant===info.grant]);menu('Workspace',rows,'No project uses your PC’s AI provider without file or command access.'+(info.grant?'':' For file tasks, authorize a folder in desktop Workspace → Sync.'))}
+function scope(){
+  const rows=[];
+  if(info.grant){
+    if(chat.id&&!chat.project)rows.push(['Continue in Build on PC',()=>openChat({from:chat.id,grant:info.grant,project:info.project})]);
+    rows.push(['New build · '+info.project,$('#project').onclick,chat.grant===info.grant]);
+  }
+  rows.push(['Text only · No file edits',()=>openChat({textOnly:true}),!chat.project]);
+  menu('Workspace',rows,info.grant?'Build runs the coding agent on your PC. Follow-ups use the same folder.':'To create real files, open Workspace → Sync on the PC and select Enable PC builds for this phone.');
+}
 $('#scope').onclick=$('#workspace').onclick=scope;
 $('#permission').onclick=scope;
 function approve(r){
@@ -285,11 +297,12 @@ function draw(){
   const count=chat.files?.length||0;$('#files').hidden=!count;$('#files').textContent='▱  '+count+' shared file'+(count===1?'':'s')+'  ›';
   $('main').classList.toggle('empty',!chat.id);$('#headline').textContent=chat.title||'New chat';$('#subtitle').textContent=chat.project||info.name||'No project';document.body.classList.toggle('running',!!chat.working);
   $('#prev').disabled=!past.length;$('#next').disabled=!future.length;
-  $('#scope span').textContent=chat.project||'No project';$('#permission span').textContent=chat.project?'Build':'Chat';
-  $('h1').textContent=chat.project?'What should we work on in '+chat.project+'?':'What should we work on?';
+  $('#scope span').textContent=chat.project||'No project';$('#permission span').textContent=chat.project?'Build':'Text only';
+  $('h1').textContent=chat.project?'What should we build on your PC?':'What should we work on?';
   input.placeholder=chat.id?'Ask for follow-up changes':'Ask Codex anything';
   const stop=chat.working&&chat.project;$('#go').innerHTML=stop?'■':arrow;$('#go').setAttribute('aria-label',stop?'Stop task':'Send');
   thread.textContent='';
+  if(chat.location)el(thread,'button','PC folder · '+chat.project,()=>menu('Saved on your PC',[],chat.location)).className='tools';
   for(const m of chat.messages){
     if(chat.tools?.length && m===chat.messages[chat.messages.length-1] && m.role!=='user')toolList();
     const a=el(thread,'article','');if(m.role==='user'){a.className='mine';a.textContent=m.content;continue}
@@ -306,7 +319,7 @@ function toolList(){const d=el(thread,'details','');d.className='tools';el(d,'su
 async function refresh(){
   if(polling||busy||document.hidden)return;polling=true;const current=epoch;
   try{
-    const data=await request('list');if(current!==epoch)return;info=data;applyTheme(data.theme);list();selection();
+    const data=await request('list');if(current!==epoch)return;info=data;defaultMode();applyTheme(data.theme);list();selection();
     if(errorText&&$('#status').dataset.network==='yes')notice();
     const summary=data.chats.find(c=>c.id===chat.id);
     if(chat.id&&!summary){openChat({},false);notice('This conversation is no longer shared.',true);return}
@@ -322,9 +335,16 @@ async function send(){
   if(busy)return;
   if(chat.working){if(chat.project){try{await request('stop',{id:chat.id});refresh()}catch(e){notice(e.message,true)}}return}
   const text=input.value.trim();if(!text||(chat.id&&!chat.updated))return;
+  if(!info.name)return notice('Connecting to your PC. Try again in a moment.',true);
+  if(!chat.project&&!chat.textOnly&&/\b(make|create|build|implement|develop|code|write|design|fix|edit|update|change|generate)\b/i.test(text)){
+    const rows=[];
+    if(info.grant)rows.push(['Build on PC · '+info.project,()=>{openChat({from:chat.id,grant:info.grant,project:info.project});send()}]);
+    rows.push(['Send as text only',()=>{chat.textOnly=true;send()}]);
+    return menu('This chat cannot edit files',rows,info.grant?'Start a PC build with recent messages from this chat.':'Enable PC builds for this phone in Workspace → Sync on your PC, then retry.');
+  }
   busy=true;epoch++;input.readOnly=true;$('#go').disabled=true;notice('Working…');$('#status').dataset.network='no';
   try{
-    const result=await request(chat.project?'task':'send',{id:chat.id,text,revision:chat.messages.length,grant:chat.grant,model:model||undefined,effort:effort||undefined});
+    const result=await request(chat.project?'task':'send',{id:chat.id,from:chat.from,text,revision:chat.messages.length,grant:chat.grant,model:model||undefined,effort:effort||undefined});
     drafts.delete(draftKey());chat=result;input.value='';resize();notice();draw();if(chat.working&&chat.project)Phone.watch();
   }catch(e){notice(e.message,true)}finally{busy=false;input.readOnly=false;$('#go').disabled=false;refresh()}
 }

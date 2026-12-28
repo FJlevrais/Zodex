@@ -1,13 +1,13 @@
 # Zodex Android
 
-Zodex Android opens directly in **New chat** without a project. Typing, navigation and model choices are independent of the desktop window. **Chat** uses the PC provider without file or command access. Tap the model name to change the model or reasoning level for phone messages. The sidebar contains synced chats and any optional authorized project.
+Zodex Android opens directly in **New chat**. With PC builds enabled, new chats use the PC coding agent by default. **Text only** uses the PC provider without file or command access. Typing, navigation and model choices are independent of the desktop window.
 
 Android automatically follows the active desktop palette, including light, dark and Liquid Glass themes. The phone remembers the most recent palette when disconnected. Changing themes leaves the current chat and draft intact.
 
 ## Pair and sync
 
 1. Use the current Windows build with **Workspace → Sync**. For a compatible older fork installation, close the app and run `py installer/upgrade-local.py --apply` from this checkout.
-2. Install the signed APK from the `android-9` release (Android 9+, up-to-date Android System WebView) or use **Settings → Check for updates**. Existing pairings work on their current network. For new setups choose **Internet · No phone VPN** for mobile data or another Wi-Fi, or select a private adapter for local access. Enter an account name if prompted and press **Create & share** or **Start sharing**.
+2. Install the signed APK from the `android-10` release (Android 9+, up-to-date Android System WebView) or use **Settings → Check for updates**. Existing pairings work on their current network. For new setups choose **Internet · No phone VPN** for mobile data or another Wi-Fi, or select a private adapter for local access. Enter an account name if prompted and press **Create & share** or **Start sharing**.
 3. Press **Pair Android** and scan the code with your phone camera or paste the link into the app. The private link is valid once for two minutes while the pairing screen stays open. Only use links from your own desktop. For each additional phone, generate a new code.
 4. Open the Android sidebar or **Workspace → Sync** on the PC. Desktop conversations marked **PC** automatically include user prompts, assistant messages and supported embedded images from unarchived user sessions. Subagent sessions and private reasoning are excluded. Replies from Android or Sync appear in the shared timeline on both devices, not in the original desktop editor. Sync reads the desktop session without writing to its transcript. **Copy current chat** still creates a separate text snapshot.
 
@@ -28,7 +28,9 @@ Keep the PC awake with Zodex open. Internet mode needs Tailscale running on the 
 
 ## PC tasks
 
-For optional file and command access, open **Workspace → Sync → Choose project** beside the paired phone on your PC. Select a project folder and confirm **Allow tasks**. On Android tap **Chat** and select that folder to start a **Build** conversation. Only the PC chooses the working folder. Each task chat belongs to the initiating device and is visible in desktop Sync. Other paired phones see shared text chats, not these tasks.
+On your PC, open **Workspace → Sync → Enable PC builds** beside the paired phone. Confirm once. On Android, **New chat** now defaults to **Build**. Each chat gets its own folder under **Documents → Zodex → Mobile** on first send. Follow-ups edit that same project. Open the chat in desktop Sync and click **Open folder** to see the files. Deleting a chat does not delete the project. To work in an existing folder instead, use **Choose project** on the PC. Each task belongs to the initiating device and is visible in desktop Sync.
+
+In an older text chat, tap **Text only → Continue in Build on PC** to start a separate build with up to 12 recent messages. This copies text context, not the original desktop project or attachments.
 
 The bundled app server uses the desktop configuration, workspace-write sandbox, and on-request user approval policy. A task can edit files and run commands. One task runs at a time for up to 15 minutes; recent conversation history accompanies follow-ups. You can leave the chat and check back. Tap the square to stop, or use **Revoke tasks** on the PC. Stopping does not undo edits. Changing projects requires a new task chat. Project permission persists until revoked or unpaired. Stopping sharing cancels active tasks.
 

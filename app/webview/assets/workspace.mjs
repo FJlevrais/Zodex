@@ -159,11 +159,12 @@ async function showSync() {
     },'primary'),button('Stop sharing',async()=>{ await mobile('disable'); await showSync(); }));
     const online = state.host==='internet' ? 'Internet sharing on · Android 1.1+ works over mobile data or any Wi-Fi. Keep the PC online.' : `Online at ${state.host} · Keep Zodex open on this network.`;
     body.replaceChildren(block(state.name || 'Your desktop account',state.online ? online : state.error || 'Choose a connection for your phone.'), controls,hint,
-      node('p','Paired devices see desktop chat history, synced messages and shared files. Continue conversations here without changing your active desktop tab. Choose a project only for background file edits and commands.'));
+      node('p','Enable PC builds to give each new phone chat its own folder, or choose an existing project. The PC agent can edit files and run commands in the background.'));
     if (!state.name) return;
     for (const d of state.devices) {
       const row=block(d.name,d.folder ? `PC tasks · ${d.folder}` : 'Paired '+new Date(d.created).toLocaleString(),
         button(d.folder?'Change project':'Choose project',async()=>{await mobile('project',{id:d.id});await showSync();},'primary'));
+      if(!d.managed)row.append(button('Enable PC builds',async()=>{await mobile('project',{id:d.id,managed:true});await showSync();}));
       if(d.folder)row.append(button('Revoke tasks',async()=>{await mobile('project',{id:d.id,revoke:true});await showSync();}));
       row.append(button(d.browser?'Stop browser sharing':'Share browser tabs',async()=>{
         await mobile('browser',{id:d.id,enabled:!d.browser});await showSync();
@@ -214,6 +215,7 @@ async function syncChat(id) {
   });
   const back=button('Back',showSync);back.dataset.back='true';
   body.replaceChildren(block(chat.title || 'New synced chat',chat.project?`PC task · ${chat.project} · Continue on your phone`:chat.desktop?'Desktop history · Replies here stay in Sync':'Shared with paired devices',attach,back),log,files);
+  if(chat.location)body.append(block('PC project',chat.location,button('Open folder',()=>mobile('openBuild',{id}))));
   if(!chat.project)body.append(input,send);
   function draw() {
     files.replaceChildren(...(chat.files||[]).map(f=>block(f.name,Math.ceil(f.size/1024)+' KB',button('Save',()=>mobile('saveFile',{id,key:f.key})),...(f.embedded?[]:[button('Remove',async()=>{await mobile('removeFile',{id,key:f.key});chat=await mobile('chat',{id});draw()})]))));

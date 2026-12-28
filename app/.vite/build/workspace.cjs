@@ -224,7 +224,7 @@ function register({ ipcMain, dialog, app, BrowserWindow, nativeImage }, sky, set
   app.once('will-quit',()=>sync?.stop());
   const ready = app.whenReady().then(async () => {
     const { createSync, reply } = require('./mobile.cjs');
-    sync = createSync({dir:process.env.CODEX_HOME, settings, browser:browserPreview, answer:(messages,options) => reply(settings,messages,options)});
+    sync = createSync({dir:process.env.CODEX_HOME,builds:path.join(app.getPath('documents'),'Zodex','Mobile'), settings, browser:browserPreview, answer:(messages,options) => reply(settings,messages,options)});
     await sync.ready;
   });
   ready.catch(err => console.error('Mobile sync unavailable', err));
@@ -246,11 +246,22 @@ function register({ ipcMain, dialog, app, BrowserWindow, nativeImage }, sky, set
       if(!target.canceled)await fs.writeFile(target.filePath,Buffer.from(file.data,'base64'));
       return;
     }
+    if(action==='openBuild'){
+      const chat=await sync.local('chat',{id:input.id});
+      if(!chat.owner||!chat.location||!(await fs.stat(chat.location)).isDirectory())throw Error('Project folder unavailable.');
+      const error=await require('electron').shell.openPath(chat.location);
+      if(error)throw Error(error);
+      return;
+    }
     if(action==='project'){
       const device=(await sync.local('status')).devices.find(d=>d.id===input?.id);
       if(!device)throw Error('Pair this phone first.');
       if(input.revoke)return sync.local('project',{id:device.id});
       const win=BrowserWindow.fromWebContents(event.sender);
+      if(input.managed){
+        if(await confirm(win,`Enable PC builds for ${device.name}?`,'New Build chats can edit files and run commands in separate folders under Documents → Zodex → Mobile. You can revoke access in Sync.', 'Enable builds'))return sync.local('project',{id:device.id,managed:true});
+        return;
+      }
       const selection=await dialog.showOpenDialog(win,{title:'Choose a project for phone AI tasks',properties:['openDirectory']});
       if(selection.canceled)return;
       const folder=selection.filePaths[0];

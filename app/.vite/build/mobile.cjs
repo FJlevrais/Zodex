@@ -113,7 +113,7 @@ async function reply(settings, messages, options={}) {
 // Run a separate, ephemeral CLI turn. Never use the visible Electron window.
 function runTask({dir, folder, messages, signal, model, effort, review, progress, activity, executable=path.join(process.resourcesPath,'codex.exe')}) {
   const args=['app-server','--stdio','-c','approval_policy=on-request','-c','approvals_reviewer=user'];
-  const prompt=['You are handling a phone request in the selected PC project. Use project files and command-line tools only. Do not control desktop windows, keyboard, mouse or UI. If approval is unavailable, explain the blocker.',
+  const prompt=['You are the PC coding agent for a phone user. For requests to build or change something, implement it in the current project, verify the result and report the files you actually changed. For a new website with no framework requested, prefer a directly openable index.html. For ordinary questions just answer. Use project files and command-line tools only. Do not control desktop windows, keyboard, mouse or UI. If approval is unavailable, explain the blocker.',
     'Previous messages for context (JSON):',JSON.stringify(messages.slice(-17,-1)).slice(-64000),
     'Current request:',messages.at(-1).content].join('\n');
   return new Promise((resolve,reject)=>{
@@ -181,7 +181,7 @@ function runTask({dir, folder, messages, signal, model, effort, review, progress
     child.stdin.on('error',()=>{});
     child.once('error',finish);
     child.once('close',()=>finish(Error('Task stopped')));
-    write({id:1,method:'initialize',params:{clientInfo:{name:'zodex_android',title:'Zodex Android',version:'1.5.0'}}});
+    write({id:1,method:'initialize',params:{clientInfo:{name:'zodex_android',title:'Zodex Android',version:'1.8.0'}}});
   });
 }
 
@@ -334,7 +334,7 @@ function desktopHistory(dir){
   };
 }
 
-function createSync({ dir, answer, browser=async()=>({tabs:[]}), settings=()=>({}), hosts = addresses, listenPort = port, funnel = openFunnel, task = runTask }) {
+function createSync({ dir, answer, builds=path.join(dir,'builds'), browser=async()=>({tabs:[]}), settings=()=>({}), hosts = addresses, listenPort = port, funnel = openFunnel, task = runTask }) {
   const root = path.join(dir, 'mobile');
   const accountFile = path.join(root, 'account.json');
   let account, server, invite, tunnel, startupError = '', starting, theme;
@@ -417,7 +417,7 @@ function createSync({ dir, answer, browser=async()=>({tabs:[]}), settings=()=>({
         fileCount:(source?.files.length||0)+(local?.files?.length||0),revision:(source?.messages.length||0)+(local?.messages.length||0),
         working:pending.has(id),review:job?.reviews.values().next().value?.data.key,tools:job?.tools.length});
     }
-    return { name:account.name, theme, browser:!!device?.browser, ...(device?preferences(settings):{}), project:device?.folder && path.basename(device.folder), grant:device?.grant,
+    return { name:account.name, theme, browser:!!device?.browser, ...(device?preferences(settings):{}), project:device?.managed?'New PC folder':device?.folder && path.basename(device.folder), grant:device?.grant,
       chats:summaries.sort((a,b)=>b.updated-a.updated) };
   }
   function get(key,device) {
@@ -429,7 +429,7 @@ function createSync({ dir, answer, browser=async()=>({tabs:[]}), settings=()=>({
   function cancelJobs(deviceId) {
     for(const job of jobs.values())if(!deviceId || job.device===deviceId)job.controller.abort();
   }
-  function startTask(device,{id:key,text,revision,grant,model,effort}) {
+  function startTask(device,{id:key,text,revision,grant,model,effort,from}) {
     if(!device.folder || !device.grant || grant!==device.grant)fail('Choose a project for this phone in Workspace → Sync, then refresh.',403);
     if(!fs.statSync(device.folder,{throwIfNoEntry:false})?.isDirectory())fail('Project unavailable. Choose a folder again on the PC.',409);
     if(typeof text!=='string' || !text.trim() || text.length>16000)fail('Enter 1–16,000 characters.');
@@ -437,7 +437,20 @@ function createSync({ dir, answer, browser=async()=>({tabs:[]}), settings=()=>({
     if(!c || c.owner!==device.id || c.grant!==grant)fail('Project changed. Start a new PC task.',409);
     if(c.messages.length!==revision)fail('Chat changed. Refresh before sending.',409);
     if(jobs.size || pending.has(c.id))fail('Wait for the current PC task to finish.',429);
-    preferences(settings,{model,effort});
+    const selected=preferences(settings,{model,effort});
+    if(!key&&from){
+      const source=get(from,device);
+      c.messages=source.messages.slice(-12).map(({role,content})=>({role,content:content.slice(0,12000)}));
+    }
+    let folder=device.folder;
+    if(device.managed){
+      if(!key)c.project=(text.toLowerCase().replace(/[^a-z0-9]+/g,'-').slice(0,44).replace(/^-+|-+$/g,'')||'project')+'-'+c.id.slice(0,8);
+      if(!/^[a-z0-9-]+$/.test(c.project))fail('Invalid build folder.',409);
+      folder=path.join(device.folder,c.project);
+      if(!key)fs.mkdirSync(folder);
+      if(!fs.lstatSync(folder,{throwIfNoEntry:false})?.isDirectory()||fs.realpathSync(folder)!==folder)fail('Build folder moved or unavailable. Start a new chat.',409);
+    }
+    c.location=folder;
     const turn={...c,tools:[],agents:[],context:undefined,messages:[...c.messages,{role:'user',content:text.trim()}],updated:Date.now()};
     if(JSON.stringify(turn).length>600000)fail('Start a new PC task. This conversation is full.');
     put(turn);
@@ -454,7 +467,7 @@ function createSync({ dir, answer, browser=async()=>({tabs:[]}), settings=()=>({
     void (async()=>{
       let content;
       try {
-        content=await task({dir,folder:device.folder,model,effort,messages:turn.messages,signal:controller.signal,review,progress:type=>{if(tools.length<500)tools.push(type)},activity:(tokens,states,data)=>{
+        content=await task({dir,folder,model:selected.model,effort,messages:turn.messages,signal:controller.signal,review,progress:type=>{if(tools.length<500)tools.push(type)},activity:(tokens,states,data)=>{
           if(controller.signal.aborted)return;
           const mime=imageMime(data);
           if(mime){
@@ -618,7 +631,7 @@ function createSync({ dir, answer, browser=async()=>({tabs:[]}), settings=()=>({
     const labels = {};
     for (const [label,addrs] of Object.entries(os.networkInterfaces())) for (const addr of addrs) labels[addr.address]=label;
     return {name:account?.name, canPublish:fs.existsSync(funnelExe), hosts:hosts().map(ip=>({ip,label:labels[ip] || ip})), host:account?.host, online:!!server?.listening, error:startupError,
-      devices:account?.devices.map(({id,name,created,folder,browser}) => ({id,name,created,folder,browser})) || [], ...account && list()};
+      devices:account?.devices.map(({id,name,created,folder,managed,browser}) => ({id,name,created,folder,managed,browser})) || [], ...account && list()};
   }
   async function local(action, input = {}) {
     if(account&&['status','chat','attach','file'].includes(action))await refreshHistory();
@@ -639,10 +652,11 @@ function createSync({ dir, answer, browser=async()=>({tabs:[]}), settings=()=>({
       case 'status': return status();
       case 'browser':update({...account,devices:account.devices.map(d=>d.id===input.id?{...d,browser:input.enabled===true}:d)});break;
       case 'project': {
-        const folder=input.folder && fs.realpathSync(input.folder);
+        if(input.managed)fs.mkdirSync(builds,{recursive:true});
+        const folder=input.managed?fs.realpathSync(builds):input.folder && fs.realpathSync(input.folder);
         if(folder && (!path.isAbsolute(folder) || !fs.statSync(folder).isDirectory() || folder===path.parse(folder).root))fail('Select a project folder.');
         cancelJobs(input.id);
-        update({...account,devices:account.devices.map(d=>d.id===input.id?{...d,folder,grant:folder?id():undefined}:d)});
+        update({...account,devices:account.devices.map(d=>d.id===input.id?{...d,folder,managed:!!input.managed,grant:folder?id():undefined}:d)});
         break;
       }
       case 'enable': {
