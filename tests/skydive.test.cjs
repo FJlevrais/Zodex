@@ -4,6 +4,23 @@ const fs=require('node:fs'),path=require('node:path'),os=require('node:os');
 const {PassThrough}=require('node:stream');
 const {EventEmitter}=require('node:events');
 
+test('screen questions pass the captured display to vision without running suggested desktop actions',async()=>{
+  const source=fs.readFileSync(path.join(__dirname,'../sky/main.cjs'),'utf8');
+  const display={id:9},events=[];
+  const context={selectedDisplay:display,generation:0,dictation:null,home:'test',path,fs:{rm:file=>events.push(file)},
+    app:{commandLine:{hasSwitch:()=>false}},history:[],setTimeout:fn=>fn(),overlay:{hide(){},showInactive(){}},
+    vision:{clear(){},capture:async d=>{events.push(d.id);return 'shot.jpg'}},
+    brain:{ask:async q=>{events.push(q.image);return {raw:'ok'}},parse:()=>({reply:'A window',actions:[{name:'open'}]})},
+    plan:{prepareActions:actions=>{events.push(actions.length);return actions}},show:(state,msg)=>{if(state==='answer')events.push(msg)},
+    report(){},remember(){},actionSummary(){}};
+  const ask=require('node:vm').runInNewContext(source.slice(source.indexOf('function filterActions'),source.indexOf('app.whenReady()'))+'\nanswer',context);
+  await ask(null,'What is open on my screen?');
+  assert.deepEqual(events,[9,'shot.jpg',0,'A window','shot.jpg']);
+  context.selectedDisplay=null;events.length=0;
+  await ask(null,'What do you see?');
+  assert.equal(events.length,1);assert.match(events[0],/checkbox/);
+});
+
 test('Skydive desktop responses use an ephemeral client turn and only return its final message',async t=>{
   const dir=fs.mkdtempSync(path.join(os.tmpdir(),'sky-test-'));
   const old=process.env.CODEX_HOME,resources=process.resourcesPath,config=process.env.SKY_PROVIDERS;

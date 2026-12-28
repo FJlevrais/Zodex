@@ -73,7 +73,14 @@ exports.isBusy=()=>phase==='busy'
 app.on('will-quit',()=>{try{worker?.kill()}catch{};speech?.stop()})
 app.on('before-quit',()=>{try{fs.rmSync(historyFile,{force:true})}catch{}})
 
-function pyExe(){return fs.existsSync(PYTHON)?PYTHON:'python'}
+async function findPython(){
+  if(fs.existsSync(PYTHON)){process.env.SKY_PYTHON=PYTHON;return}
+  // Windows can expose a working py launcher alongside a Store-only python alias.
+  const exe=await new Promise(resolve=>require('child_process').execFile('py.exe',['-I','-c','import sys;print(sys.executable)'],
+    {windowsHide:true,timeout:2500,env:{...process.env,PYTHONIOENCODING:'utf-8'}},(err,out)=>resolve(err?'':out.trim())))
+  if(path.isAbsolute(exe)&&fs.existsSync(exe))process.env.SKY_PYTHON=exe
+}
+function pyExe(){return process.env.SKY_PYTHON||'python'}
 function handleLine(line){
   const text=String(line||'').trim()
   if(!text.startsWith('{'))return
@@ -180,6 +187,7 @@ function filterActions(actions,text){
 }
 
 function visualQuestion(text){
+  if(/\b(?:what|which|where)\b.*\b(?:screen|monitor|desktop|window|visible|open right now|looking at)\b|\b(?:can you see|what do you see|what's open|what is open|what am i doing)\b/i.test(text))return true
   return /\b(?:look at|check|read|describe|inspect|analyze|see) (?:my |the |this |your )?(?:screen|display|monitor|desktop|open window|error message|popup)|\b(?:what (?:do|can) you see|what am i looking at|what(?:'s| is) visible|read (?:this|that) (?:window|dialog|error)|look at (?:this|that) (?:window|dialog|error))\b/i.test(text)
 }
 function noScreen(text){
@@ -227,7 +235,9 @@ async function answer(bytes,typed=''){
       return close()
     }
     if(noScreen(text))display=null
-    const earlyMoveTarget=visualQuestion(text)?null:extractMoveTarget(text)
+    const looking=visualQuestion(text)&&!/\b(?:and|then|please)\s+(?:click|open|move|type|scroll|close|press|drag|launch)\b/i.test(text)
+    if(looking&&!display&&!noScreen(text))return show('answer','Enable the screenshot checkbox in Skydive so I can see your screen.')
+    const earlyMoveTarget=looking?null:extractMoveTarget(text)
     if(earlyMoveTarget&&!/\b(click|double|right|type|press|open|close|scroll|drag|send|message|minimize|maximize)\b|нажми|клик|печатай|открой|закрой|напиши/i.test(text)){
       try{
         await vision.begin(()=>true)
@@ -278,8 +288,8 @@ async function answer(bytes,typed=''){
     }
     if(turn!==generation)return
     const parsed=brain.parse(result.raw)
-    let rawActions=filterActions(parsed.actions,text)
-    const moveTarget=extractMoveTarget(text)
+    let rawActions=looking?[]:filterActions(parsed.actions,text)
+    const moveTarget=looking?null:extractMoveTarget(text)
     if(moveTarget&&!rawActions.some(a=>a.name!=='move_mouse'&&a.name!=='wait')){
       rawActions=[{name:'move_mouse',target:moveTarget}]
       if(!parsed.reply||/^ok[.!]?$/i.test(parsed.reply.trim()))parsed.reply='Moving the mouse there.'
@@ -387,6 +397,7 @@ app.whenReady().then(async()=>{
     return loading
   }
   async function createOverlay(){
+    await findPython()
     vision=require(path.join(assets,'vision.cjs'))
     brain=require('./brain.cjs')
     plan=require(path.join(assets,'plan.cjs'))

@@ -605,7 +605,9 @@ function skyBeta(){
   dialog.dataset.skyBeta='';
   const input=el('textarea',{class:'zy-input',rows:'3',maxlength:'8000',placeholder:'What should Skydive do?',style:'width:100%;min-height:82px;resize:vertical;user-select:text','aria-label':'Skydive command'});
   const screen=el('input',{type:'checkbox'});
-  dialog.controls.before(input,el('label',{},[screen,' Include a screenshot of the display under the cursor']));
+  screen.checked=localStorage.getItem('skydive.includeScreen')!=='off';
+  screen.onchange=()=>localStorage.setItem('skydive.includeScreen',screen.checked?'on':'off');
+  dialog.controls.before(input,el('label',{},[screen,' Send a screenshot of the display under the cursor to your AI']));
   let sending=false;
   async function send(voice){
     if(sending)return;
