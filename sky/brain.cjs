@@ -77,14 +77,15 @@ Skydive performs every action with its own mouse cursor and real keyboard input;
 
 function loadProviders() {
   if (!fs.existsSync(CONFIG_FILE)) {
-    const settings = path.join(os.homedir(), '.zodex', 'zylo-settings.json');
+    const desktop = process.env.CODEX_HOME || path.join(os.homedir(), '.zodex');
+    const settings = path.join(desktop, 'zylo-settings.json');
     if (!fs.existsSync(settings)) return [];
     const {baseUrl,apiKey,model,wireApi} = JSON.parse(fs.readFileSync(settings,'utf8'));
-    return baseUrl && apiKey && model ? [{baseUrl,apiKey,wire:wireApi,models:[model],vision:[model]}] : [];
+    return baseUrl && apiKey && model ? [{name:'Zodex',desktop,baseUrl,apiKey,wire:wireApi,models:[model],vision:[model]}] : [];
   }
   const data = JSON.parse(fs.readFileSync(CONFIG_FILE, 'utf8'));
   const list = Array.isArray(data.providers) ? data.providers : [];
-  return list.filter(p => p && p.baseUrl && p.apiKey && Array.isArray(p.models) && p.models.length);
+  return list.filter(p => p && p.baseUrl && p.apiKey && Array.isArray(p.models) && p.models.length).map(p=>({...p,desktop:null}));
 }
 
 function sleep(ms) { return new Promise(r => setTimeout(r, Math.max(0, ms))); }
@@ -191,7 +192,65 @@ async function askChat(provider, model, { text, image, history }, signal) {
   return { ok: false, status: res.status, detail, retry: res.status === 429 ? retryDelayMs(res, body) : 0 };
 }
 
+// Use the same interactive client and provider configuration as desktop chat.
+// Only Skydive's existing action filter/executor should perform user requests.
+function askDesktop(executable, desktop, model, {text,image,history}, signal) {
+  return new Promise((resolve,reject)=>{
+    const cwd=fs.mkdtempSync(path.join(os.tmpdir(),'skydive-'));
+    const args=['app-server','--stdio','--disable','shell_tool','-c','web_search=disabled','-c','mcp_servers={}'];
+    const child=require('node:child_process').spawn(executable,args,{
+      cwd,env:{...process.env,CODEX_HOME:desktop},windowsHide:true,signal,stdio:['pipe','pipe','ignore']
+    });
+    let threadId,raw='',done=false;
+    function finish(error){
+      if(done)return;
+      done=true;child.stdin.end();child.kill();
+      if(error||!raw.trim())reject(error||Error('Empty desktop response'));
+      else resolve({ok:true,raw:raw.trim()});
+    }
+    child.once('error',finish);
+    child.once('close',()=>{
+      fs.rm(cwd,{recursive:true,force:true,maxRetries:3},()=>{});
+      finish(Error('Desktop client stopped'));
+    });
+    child.stdin.on('error',finish);
+    const send=msg=>child.stdin.write(JSON.stringify(msg)+'\n');
+    require('node:readline').createInterface({input:child.stdout}).on('line',line=>{
+      if(done)return;
+      let event;try{event=JSON.parse(line);}catch{return;}
+      const {id,result,method,params,error}=event;
+      if(error)return finish(Error('Desktop request failed: '+error.code));
+      if(method&&id!=null)return send({id,error:{code:-32601,message:'Tools unavailable in Skydive'}});
+      if(id===1){
+        send({method:'initialized'});
+        send({id:2,method:'thread/start',params:{cwd,model,ephemeral:true,sandbox:'read-only',approvalPolicy:'never',
+          baseInstructions:(image?VISION_PROMPT:SYSTEM_PROMPT)+' Return JSON only. Never call tools.'}});
+      }else if(id===2){
+        threadId=result?.thread?.id;
+        if(!threadId)return finish(Error('Desktop thread unavailable'));
+        const input=[{type:'text',text:JSON.stringify({history:historyInput(history),text}),text_elements:[]}];
+        if(image)input.push({type:'localImage',path:path.resolve(image)});
+        send({id:3,method:'turn/start',params:{threadId,effort:'low',input}});
+      }else if(threadId&&params?.threadId===threadId){
+        if(method==='item/completed'&&params.item.type==='agentMessage')raw=params.item.text;
+        if(method==='turn/completed'){
+          if(params.turn.status==='completed')return finish();
+          const code=params.turn.error?.codexErrorInfo;
+          const status=typeof code==='string'?code:Object.keys(code||{})[0];
+          finish(Error('Desktop turn '+params.turn.status+(status?': '+status:'')));
+        }
+      }
+    });
+    send({id:1,method:'initialize',params:{clientInfo:{name:'zodex_skydive',title:'Zodex Skydive',version:'2.2.1'}}});
+  });
+}
+
 async function callOnce(provider, model, payload, signal) {
+  if(provider.desktop&&provider.wire==='responses'&&process.resourcesPath){
+    const exe=path.join(process.resourcesPath,'codex.exe');
+    if(fs.existsSync(exe)&&fs.existsSync(path.join(provider.desktop,'config.toml')))
+      return askDesktop(exe,provider.desktop,model,payload,signal);
+  }
   const call = provider.wire === 'chat' ? askChat : askResponses;
   return call(provider, model, payload, signal);
 }
@@ -242,6 +301,9 @@ async function ask({ text, image, history }) {
   }
   const friendly = rateLimited >= attempts.length
     ? 'Skydive is rate limited right now. Try again in a few seconds.'
+    : providers[0]?.desktop && providers[0].wire==='responses'
+    ? errors.some(e=>e.endsWith(': timeout')) ? 'Skydive timed out waiting for desktop chat.' : 'Skydive could not reach the desktop model. Check your provider and model in Zodex settings.'
+    : errors.some(e=>/HTTP (401|403) /.test(e)) ? 'Skydive was denied access. Check your provider key and model permissions.'
     : 'Skydive provider is unavailable right now. Try again soon.';
   throw Object.assign(new Error('All Skydive models failed: ' + errors.join(' | ')), { friendly });
 }
