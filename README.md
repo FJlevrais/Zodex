@@ -1,9 +1,8 @@
-![Zodex by FJlevrais — Start a build on your phone. Run it on your PC.](docs/showcase/cover.png)
-
 <p align="center">
-  <strong>AI coding on Windows, with an independent Android companion.</strong><br>
-  Send a task from your phone, inspect the tools it used, and preview the result while your desktop stays on its own chat.
+  <img src="docs/showcase/zodex.png" alt="Zodex" width="180">
 </p>
+
+<h1 align="center">Zodex</h1>
 
 <p align="center">
   <a href="https://github.com/FJlevrais/Zodex/releases/download/v2.3.0/Zodex-Setup-v2.3.0-win64.exe"><img alt="Download Windows x64 installer 2.3.0" src="https://img.shields.io/badge/Windows_x64-Install_2.3.0-5565dd?style=for-the-badge"></a>
