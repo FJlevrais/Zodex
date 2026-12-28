@@ -1,4 +1,4 @@
-<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="io.github.fjlevrais.zodex" android:versionCode="2" android:versionName="1.1.0">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="io.github.fjlevrais.zodex" android:versionCode="3" android:versionName="1.2.0">
     <uses-sdk android:minSdkVersion="28" android:targetSdkVersion="35" />
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
@@ -15,6 +15,7 @@
                 <data android:scheme="zodex" android:host="pair" />
             </intent-filter>
         </activity>
+        <activity android:name=".Live" android:exported="false" android:configChanges="orientation|screenSize|keyboardHidden" />
         <receiver android:name=".Updates$Result" android:exported="false" />
     </application>
 </manifest>

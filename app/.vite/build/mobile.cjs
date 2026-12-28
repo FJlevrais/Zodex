@@ -82,12 +82,70 @@ async function reply(settings, messages) {
   return text;
 }
 
-function createSync({ dir, answer, hosts = addresses, listenPort = port, funnel = openFunnel }) {
+// One explicitly approved Zodex window, never a Windows screen or global input.
+function liveWindow(win) {
+  const wc=win.webContents;
+  const valid=()=>!win.isDestroyed() && !wc.isDestroyed() && wc.getURL().startsWith('app://-/');
+  let capturing=false, last=0;
+  return async body=>{
+    if (!valid() || !win.isVisible() || win.isMinimized()) fail('Open the approved Zodex window on your PC.',409);
+    const [width,height]=win.getContentSize();
+    if (body.type==='frame') {
+      if (capturing || Date.now()-last<100) fail('Frame busy.',429);
+      capturing=true; last=Date.now();
+      try {
+        let image=await wc.capturePage();
+        if (!valid() || image.isEmpty()) fail('Zodex window unavailable.',409);
+        const size=image.getSize();
+        if (Math.max(size.width,size.height)>1920) image=image.resize(size.width>size.height?{width:1920}:{height:1920});
+        const bytes=image.toJPEG(82), digest=hash(bytes);
+        if (bytes.length>2800000) fail('Reduce the Zodex window size.',413);
+        return {width,height,digest,...(digest!==body.digest && {image:bytes.toString('base64')})};
+      } finally { capturing=false; }
+    }
+    if (width!==body.width || height!==body.height) fail('Window resized. Try again.',409);
+    if (!win.isFocused()) win.focus();
+    if (!valid() || !win.isFocused()) fail('Focus Zodex or finish the PC dialog first.',409);
+    const emit=event=>wc.sendInputEvent(event);
+    if (body.type==='text') {
+      if (typeof body.text!=='string' || !body.text.length || body.text.length>16000) fail('Invalid text.');
+      await wc.insertText(body.text);
+    } else if (body.type==='key') {
+      if (!['Return','Escape','Backspace','Tab','Up','Down','Left','Right','Delete','Home','End'].includes(body.key)) fail('Unsupported key.');
+      emit({type:'keyDown',keyCode:body.key});
+      if (body.key==='Return') emit({type:'char',keyCode:'\r'});
+      emit({type:'keyUp',keyCode:body.key});
+    } else {
+      const {x,y}=body;
+      if (![x,y].every(Number.isInteger) || x<0 || y<0 || x>=width || y>=height) fail('Outside window.');
+      if (body.type==='scroll' && Number.isInteger(body.delta) && Math.abs(body.delta)<=2000) {
+        emit({type:'mouseWheel',x,y,deltaX:0,deltaY:body.delta,canScroll:true});
+      } else if (['tap','right','double'].includes(body.type)) {
+        const button=body.type==='right'?'right':'left';
+        emit({type:'mouseMove',x,y});
+        for(let clickCount=1;clickCount<=(body.type==='double'?2:1);clickCount++) {
+          emit({type:'mouseDown',x,y,button,clickCount});
+          emit({type:'mouseUp',x,y,button,clickCount});
+        }
+      } else fail('Unsupported gesture.');
+    }
+    return {};
+  };
+}
+
+function createSync({ dir, answer, hosts = addresses, listenPort = port, funnel = openFunnel, approveLive }) {
   const root = path.join(dir, 'mobile');
   const accountFile = path.join(root, 'account.json');
   let account, server, invite, tunnel, startupError = '', starting;
   const pending = new Set();
   const chats = new Map();
+  let live, approving=false, epoch=0;
+  function endLive() {
+    epoch++;
+    if (!live) return;
+    clearTimeout(live.timeout);
+    live.cleanup(); live=null;
+  }
   const save = (file, value) => {
     fs.mkdirSync(root, {recursive:true});
     fs.writeFileSync(file + '.next', JSON.stringify(value), {mode:0o600});
@@ -131,7 +189,10 @@ function createSync({ dir, answer, hosts = addresses, listenPort = port, funnel 
       return next;
     } finally { pending.delete(c.id); }
   }
-  function unpair(key) { update({...account, devices:account.devices.filter(d => d.id !== key)}); }
+  function unpair(key) {
+    if (live?.device===key) endLive();
+    update({...account, devices:account.devices.filter(d => d.id !== key)});
+  }
   async function dispatch(url, body, auth) {
     if (url === '/pair') {
       if (!invite || invite.expires < Date.now() || body.code !== invite.code) fail('Invalid or expired invitation.',403);
@@ -143,6 +204,15 @@ function createSync({ dir, answer, hosts = addresses, listenPort = port, funnel 
     }
     const device = /^Bearer [a-f0-9]{64}$/.test(auth) && account.devices.find(d => d.hash === hash(auth.slice(7)));
     if (!device) fail('Pair this device again.',401);
+    if (url==='/live') {
+      const grant=live;
+      if (!grant || grant.device!==device.id || (body.session!==grant.session && !(body.type==='frame' && !body.session)))
+        fail('On your PC, choose Workspace → Sync → Allow live for this phone.',403);
+      if (body.type==='end') { endLive(); return {}; }
+      const result=await grant.handle(body);
+      if (grant!==live) fail('Live access ended.',403);
+      return {...result,session:grant.session};
+    }
     if (url === '/list') return list();
     if (url === '/chat') return get(body.id);
     if (url === '/send') return send(body);
@@ -169,6 +239,7 @@ function createSync({ dir, answer, hosts = addresses, listenPort = port, funnel 
     }
   }
   function stop() {
+    endLive();
     starting?.abort();
     invite = null;
     tunnel?.close(); tunnel=null;
@@ -204,11 +275,28 @@ function createSync({ dir, answer, hosts = addresses, listenPort = port, funnel 
     const labels = {};
     for (const [label,addrs] of Object.entries(os.networkInterfaces())) for (const addr of addrs) labels[addr.address]=label;
     return {name:account?.name, canPublish:fs.existsSync(funnelExe), hosts:hosts().map(ip=>({ip,label:labels[ip] || ip})), host:account?.host, online:!!server?.listening, error:startupError,
-      devices:account?.devices.map(({id,name,created}) => ({id,name,created})) || [], ...account && list()};
+      live:live?.device, devices:account?.devices.map(({id,name,created}) => ({id,name,created})) || [], ...account && list()};
   }
-  async function local(action, input = {}) {
+  async function local(action, input = {}, win) {
     switch (action) {
       case 'status': return status();
+      case 'liveStatus': return !!live;
+      case 'endLive': endLive(); break;
+      case 'allowLive': {
+        const device=account?.devices.find(d=>d.id===input.id), current=server, requested=epoch;
+        if (!device || !current || !win || !approveLive || live || approving) fail('Choose a paired device while sharing.');
+        approving=true;
+        try {
+          if (!await approveLive(win,device)) break;
+          if (requested!==epoch || server!==current || !account.devices.includes(device) || win.isDestroyed()) fail('Sharing changed. Try again.');
+          invite=null;
+          const wc=win.webContents;
+          wc.once('destroyed',endLive); wc.once('will-navigate',endLive);
+          live={device:device.id,session:id(),handle:liveWindow(win),timeout:setTimeout(endLive,8*3600000).unref(),
+            cleanup:()=>{wc.off('destroyed',endLive);wc.off('will-navigate',endLive);}};
+        } finally { approving=false; }
+        break;
+      }
       case 'enable': {
         if (starting || server) fail('Stop sharing before changing the address.');
         starting=new AbortController();
@@ -225,6 +313,7 @@ function createSync({ dir, answer, hosts = addresses, listenPort = port, funnel 
       }
       case 'disable': stop(); if (account) update({...account,enabled:false}); startupError = ''; break;
       case 'invite': {
+        if (live) fail('End live access before pairing another phone.');
         if (!server) fail('Start sharing first.');
         invite = {code:secret(), expires:Date.now()+120000};
         return `zodex://pair/${tunnel?.hostname || account.host}/${account.pin}/${invite.code}`;
@@ -253,7 +342,7 @@ function createSync({ dir, answer, hosts = addresses, listenPort = port, funnel 
     catch(e) { if (!starting.signal.aborted) startupError=e.message; }
     finally { starting=null; }
   })();
-  return {local, ready, stop, busy:()=>pending.size > 0};
+  return {local, ready, stop, endLive, busy:()=>pending.size > 0};
 }
 
 module.exports = {createSync, reply, certificate};

@@ -64,7 +64,15 @@ public final class Main extends Activity {
             v.setPadding(left+dp(20),top+dp(16),right+dp(20),bottom+dp(14));return w;
         });
         try{account=Connection.load(this);}catch(Exception e){notice("Please pair again.");}
-        if(account!=null) home();else pair(Intent.ACTION_VIEW.equals(getIntent().getAction())?getIntent().getDataString():null);
+        String link=Intent.ACTION_VIEW.equals(getIntent().getAction())?getIntent().getDataString():null;
+        if(account!=null){
+            home();
+            if(link!=null && link.matches("zodex://pair/[a-z0-9.-]{7,253}/"+account.pin+"/[a-f0-9]{64}")){
+                new AlertDialog.Builder(this).setTitle("Reconnect to this PC?")
+                    .setMessage("Use the new pairing link from your desktop. Remove the previous device entry in Workspace → Sync after reconnecting.")
+                    .setNegativeButton("Cancel",null).setPositiveButton("Continue",(d,i)->pair(link)).show();
+            }
+        }else pair(link);
         check(false);
     }
     void layout(String heading){
@@ -79,6 +87,7 @@ public final class Main extends Activity {
         root.addView(scroll,new LinearLayout.LayoutParams(FILL,0,1));
     }
     void pair(String link){
+        account=null;
         chatId=null;layout("Zodex");status.setText("DEVICE SETUP");
         add(feed,label("Continue on\nyour phone.",34,INK,true),30);
         add(feed,label("On your PC, open Workspace → Sync. For mobile data or another Wi-Fi, choose Internet and start sharing. Then choose Pair Android.",16,MUTED,false),18);
@@ -97,7 +106,8 @@ public final class Main extends Activity {
     }
     void home(){
         chatId=null;layout("Chats");status.setText("Connecting to "+account.name+"…");
-        add(root,action("＋  New chat",true,()->open("","New chat")),10);refresh();
+        add(root,action("Live desktop  →",true,()->startActivity(new Intent(this,Live.class))),10);
+        add(root,action("＋  New synced chat",false,()->open("","New chat")),10);refresh();
     }
     void open(String id,String name){
         chatId=id;layout(name);status.setText(account.name+"  ·  Synced text chat");
