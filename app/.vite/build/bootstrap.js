@@ -478,7 +478,10 @@ function skyNotify({kind,model,effort,title,audio,turnId}) {
     if(!win.isDestroyed()){
       win.webContents.removeListener('before-input-event',clear);
       win.webContents.removeListener('before-mouse-event',click);
-      if(!spinner?.has(win)){win.setProgressBar(-1);win.setOverlayIcon(null,'')}
+      if(!spinner?.has(win)){
+        if(typeof win.setProgressBar==='function')win.setProgressBar(-1);
+        if(typeof win.setOverlayIcon==='function')win.setOverlayIcon(null,'');
+      }
     }
   };
   skyClear=clear;
@@ -494,8 +497,9 @@ function skyNotify({kind,model,effort,title,audio,turnId}) {
     }
   }
   const display=()=>{
-    win.setOverlayIcon(nativeImage.createFromBitmap(bitmap,{width:32,height:32}),titles[kind]);
-    win.setProgressBar(1,{mode:kind==='error'?'error':kind==='question'?'paused':'normal'});
+    if(win.isDestroyed())return;
+    if(typeof win.setOverlayIcon==='function')win.setOverlayIcon(nativeImage.createFromBitmap(bitmap,{width:32,height:32}),titles[kind]);
+    if(typeof win.setProgressBar==='function')win.setProgressBar(1,{mode:kind==='error'?'error':kind==='question'?'paused':'normal'});
   };
   if(spinner)spinner.notice(win,display);else display();
   if((kind==='done'||!win.isFocused())&&Notification.isSupported())try{

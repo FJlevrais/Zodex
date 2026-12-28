@@ -58,6 +58,28 @@ test('subagent turn notifications survive an empty rollout during startup', asyn
   assert.equal(reads, 2);
 });
 
+test('taskbar tolerates missing overlay support at startup, during work and on stop', async t => {
+  const spinner = taskbar({ createFromBitmap: bitmap => bitmap });
+  const win = { isDestroyed: () => false };
+  t.after(() => spinner.stop(win));
+  spinner.start(win);
+  assert.equal(spinner.has(win), false);
+  win.setOverlayIcon = () => {};
+  spinner.start(win);
+  assert.equal(spinner.has(win), true);
+  delete win.setOverlayIcon;
+  spinner.stop(win);
+  assert.equal(spinner.has(win), false);
+  win.setOverlayIcon = () => {};
+  spinner.start(win);
+  let notified = 0;
+  spinner.notice(win, () => notified++);
+  win.setOverlayIcon = null;
+  await new Promise(resolve => setTimeout(resolve, 120));
+  assert.equal(spinner.has(win), false);
+  assert.equal(notified, 1);
+});
+
 test('taskbar animates only active windows and hands off to completion notifications', async t => {
   const frames = [], icons = [];
   const spinner = taskbar({ createFromBitmap(bitmap) { frames.push(bitmap); return bitmap; } });

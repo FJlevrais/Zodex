@@ -5,7 +5,7 @@ const { randomUUID, createHash } = require('node:crypto');
 const { spawn, execFile } = require('node:child_process');
 const exec = require('node:util').promisify(execFile);
 const { pipeline } = require('node:stream/promises');
-const VERSION = '2.3.0';
+const VERSION = '2.3.1';
 const RELEASES = 'https://api.github.com/repos/FJlevrais/Zodex/releases/latest';
 const ASSET = 'Zodex-26.616.81150-cli180-sky2-app.asar';
 
@@ -175,13 +175,13 @@ function taskbar(nativeImage) {
     notices.delete(win);
     if (!win.isDestroyed()) {
       if (notice) notice();
-      else win.setOverlayIcon(null, '');
+      else if (typeof win.setOverlayIcon === 'function') win.setOverlayIcon(null, '');
     }
   }
   function tick() {
     frame = (frame + 1) % frames.length;
     for (const win of windows) {
-      if (win.isDestroyed()) stop(win);
+      if (win.isDestroyed() || typeof win.setOverlayIcon !== 'function') stop(win);
       else win.setOverlayIcon(frames[frame], 'AI working');
     }
   }
@@ -193,10 +193,10 @@ function taskbar(nativeImage) {
     },
     dismiss(win) { notices.delete(win); },
     start(win) {
-      if (windows.has(win) || win.isDestroyed()) return;
+      if (windows.has(win) || win.isDestroyed() || typeof win.setOverlayIcon !== 'function') return;
       frames ??= ringFrames(nativeImage);
       windows.add(win);
-      win.setProgressBar(-1);
+      if (typeof win.setProgressBar === 'function') win.setProgressBar(-1);
       win.setOverlayIcon(frames[frame], 'AI working');
       timer ??= setInterval(tick, 75).unref();
     }
