@@ -202,3 +202,171 @@ test('update manager requires a newer matching package and checks the downloaded
   assert.deepEqual(fs.readFileSync(path.join(dir,'ok')), payload);
   await assert.rejects(download({...info, digest:'sha256:'+'0'.repeat(64)},path.join(dir,'bad')), /verification/);
 });
+
+// Exercise the real main-process IPC handler with memory-only files, downloads,
+// mobile sync and child processes. Never load Electron or a real user profile.
+async function updaterHarness(hooks = {}) {
+  const { EventEmitter } = require('node:events');
+  const { Writable } = require('node:stream');
+  const resourcePath = path.join('synthetic', 'resources');
+  const payload = Buffer.from('synthetic verified update');
+  const asset = { name:'Zodex-26.616.81150-cli180-sky2-app.asar', size:payload.length, id:123,
+    digest:'sha256:' + createHash('sha256').update(payload).digest('hex') };
+  const original = new Map(['app.asar', 'app.asar.previous', 'unrelated.download'].map(name =>
+    [path.join(resourcePath, name), Buffer.from('keep ' + name)]));
+  const files = new Map(original), handlers = new Map(), state = {};
+  const stats = { checks:0, confirmations:0, downloads:0, writes:[], removed:[], children:[], quits:0 };
+  const ipcMain = Object.assign(new EventEmitter(), { handle:(name, fn) => handlers.set(name, fn) });
+  const windows = [0, 1].map(() => Object.assign(new EventEmitter(), {
+    webContents:Object.assign(new EventEmitter(), { mainFrame:{ url:'app://-/synthetic' } }),
+    isDestroyed:() => false
+  }));
+  const event = win => ({ sender:win.webContents, senderFrame:win.webContents.mainFrame });
+  const app = Object.assign(new EventEmitter(), {
+    isPackaged:true, whenReady:async () => {}, getPath:() => 'synthetic-documents',
+    quit() { stats.quits++; }
+  });
+  const h = {
+    stats, files, original, payload, file:path.join(resourcePath, 'zodex-owned-update.download'),
+    setBusy(source, active = true) {
+      if (source === 'chat' || source === 'approval') {
+        // Activity in another window must also block the invoking window.
+        ipcMain.emit('zodex:working', event(windows[1]), active, source === 'chat');
+      } else state[source] = active;
+    },
+    update:() => handlers.get('zodex:update')(event(windows[0]), '2.10.0')
+  };
+  const modules = {
+    'node:path':path, 'node:os':{}, 'node:crypto':{ createHash, randomUUID:() => 'owned-update' },
+    'node:util':require('node:util'), 'node:events':require('node:events'),
+    'node:stream/promises':require('node:stream/promises'),
+    'node:fs/promises':{ async rm(file, options) {
+      assert.equal(file, h.file);
+      assert.equal(options.force, true);
+      assert.equal(options.recursive, undefined);
+      stats.removed.push(file); files.delete(file);
+    } },
+    'node:fs':{ createWriteStream(file, options) {
+      assert.equal(options.flags, 'wx');
+      assert.equal(files.has(file), false);
+      stats.writes.push(file); files.set(file, Buffer.alloc(0));
+      return new Writable({ write(chunk, encoding, done) {
+        files.set(file, Buffer.concat([files.get(file), chunk])); done();
+      } });
+    } },
+    'node:child_process':{ execFile() { throw Error('Unexpected process execution'); }, spawn(exe, args, options) {
+      const child = Object.assign(new EventEmitter(), { exe, args, options, killed:false, unreferenced:false,
+        kill() { this.killed = true; return true; },
+        unref() { this.unreferenced = true; hooks.unref?.(h); }
+      });
+      stats.children.push(child);
+      queueMicrotask(() => { hooks.spawn?.(h); child.emit('spawn'); });
+      return child;
+    } },
+    './mobile.cjs':{ createSync:() => ({ ready:Promise.resolve(), busy:() => state.sync, stop() {} }) }
+  };
+  const context = {
+    module:{ exports:{} }, Buffer, console, setImmediate,
+    setInterval() { throw Error('Unexpected background timer'); }, clearInterval() {},
+    AbortSignal:{ timeout:() => undefined },
+    process:{ platform:'win32', resourcesPath:resourcePath, pid:123, execPath:'synthetic-Codex.exe', env:{ SystemRoot:'synthetic-Windows' } },
+    zyloRetries:{ busy:() => state.retry },
+    async fetch(url) {
+      if (url === 'https://api.github.com/repos/FJlevrais/Zodex/releases/latest') {
+        stats.checks++; await hooks.check?.(h);
+        return Response.json({ tag_name:'v2.10.0', assets:[asset] });
+      }
+      assert.equal(url, 'https://api.github.com/repos/FJlevrais/Zodex/releases/assets/123');
+      stats.downloads++; await hooks.download?.(h);
+      return new Response(payload);
+    },
+    require(name) {
+      if (!(name in modules)) throw Error('Unexpected dependency: ' + name);
+      return modules[name];
+    }
+  };
+  const filename = require.resolve('../app/.vite/build/workspace.cjs');
+  require('node:vm').runInNewContext(fs.readFileSync(filename, 'utf8'), context, { filename });
+  context.module.exports.register({ app, ipcMain, nativeImage:{}, BrowserWindow:{
+    fromWebContents:sender => windows.find(win => win.webContents === sender), getAllWindows:() => windows
+  }, dialog:{ async showMessageBox() {
+    stats.confirmations++; await hooks.confirm?.(h);
+    return { response:hooks.cancel ? 0 : 1 };
+  } } }, { isBusy() {
+    if (state.unavailable) throw Error('Activity state unavailable');
+    return state.skydive;
+  } }, {});
+  await Promise.resolve();
+  return h;
+}
+
+function assertUpdateStopped(h, downloaded = false) {
+  assert.equal(h.stats.quits, 0);
+  assert.equal(h.stats.children.length, 0);
+  assert.deepEqual(h.stats.writes, downloaded ? [h.file] : []);
+  assert.deepEqual(h.stats.removed, downloaded ? [h.file] : []);
+  assert.deepEqual(h.files, h.original);
+}
+
+for (const source of ['chat', 'approval', 'sync', 'retry', 'skydive']) {
+  test('updater refuses initially active or pending work: ' + source, async () => {
+    const h = await updaterHarness();
+    h.setBusy(source);
+    await assert.rejects(h.update(), /active or pending AI work/);
+    assert.deepEqual([h.stats.checks, h.stats.confirmations, h.stats.downloads], [0, 0, 0]);
+    assertUpdateStopped(h);
+  });
+  for (const phase of ['confirm', 'download']) test(`updater refuses ${source} started during ${phase}`, async () => {
+    const h = await updaterHarness({ [phase]:h => h.setBusy(source) });
+    await assert.rejects(h.update(), /active or pending AI work/);
+    assert.deepEqual([h.stats.checks, h.stats.confirmations, h.stats.downloads], [1, 1, phase === 'download' ? 1 : 0]);
+    assertUpdateStopped(h, phase === 'download');
+  });
+}
+
+test('updater rechecks work after fetching release metadata', async () => {
+  const h = await updaterHarness({ check:h => h.setBusy('approval') });
+  await assert.rejects(h.update(), /active or pending AI work/);
+  assert.deepEqual([h.stats.checks, h.stats.confirmations, h.stats.downloads], [1, 0, 0]);
+  assertUpdateStopped(h);
+});
+
+for (const phase of ['spawn', 'unref']) test('updater cancels its helper if work starts at ' + phase, async () => {
+  const h = await updaterHarness({ [phase]:h => h.setBusy('approval') });
+  await assert.rejects(h.update(), /active or pending AI work/);
+  assert.equal(h.stats.children.length, 1);
+  assert.equal(h.stats.children[0].killed, true);
+  assert.equal(h.stats.quits, 0);
+  assert.deepEqual(h.stats.removed, [h.file]);
+  assert.deepEqual(h.files, h.original);
+});
+
+for (const phase of ['check', 'download']) test('updater fails closed when activity cannot be read after ' + phase, async () => {
+  const h = await updaterHarness({ [phase]:h => h.setBusy('unavailable') });
+  await assert.rejects(h.update(), /Activity state unavailable/);
+  assertUpdateStopped(h, phase === 'download');
+});
+
+test('updater cancellation leaves all files and processes alone', async () => {
+  const h = await updaterHarness({ cancel:true });
+  assert.equal(await h.update(), false);
+  assertUpdateStopped(h);
+});
+
+test('updater downloads and restarts only when all shared activity signals stay idle', async () => {
+  const h = await updaterHarness();
+  assert.equal(await h.update(), true);
+  assert.deepEqual([h.stats.checks, h.stats.confirmations, h.stats.downloads, h.stats.quits], [1, 1, 1, 1]);
+  assert.deepEqual(h.files.get(h.file), h.payload);
+  for (const [file, data] of h.original) assert.deepEqual(h.files.get(file), data);
+  assert.deepEqual(h.stats.removed, []);
+  assert.equal(h.stats.children.length, 1);
+  const child = h.stats.children[0];
+  assert.equal(child.killed, false);
+  assert.equal(child.unreferenced, true);
+  assert.equal(child.options.env.ZY_NEXT, h.file);
+  assert.equal(child.options.env.ZY_HASH, createHash('sha256').update(h.payload).digest('hex'));
+  const swap = child.args.at(-1);
+  assert.match(swap, /if \(-not \[IO.File\]::Exists\(\$env:ZY_NEXT\)\) \{ exit \}/);
+  assert.ok(swap.indexOf('Start-Process') < swap.indexOf('} catch {'), 'failed or canceled swaps must not restart Zodex');
+});

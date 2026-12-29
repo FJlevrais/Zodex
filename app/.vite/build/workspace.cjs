@@ -5,7 +5,7 @@ const { randomUUID, createHash } = require('node:crypto');
 const { spawn, execFile } = require('node:child_process');
 const exec = require('node:util').promisify(execFile);
 const { pipeline } = require('node:stream/promises');
-const VERSION = '2.3.2';
+const VERSION = '2.3.3';
 const RELEASES = 'https://api.github.com/repos/FJlevrais/Zodex/releases/latest';
 const ASSET = 'Zodex-26.616.81150-cli180-sky2-app.asar';
 
@@ -119,15 +119,16 @@ async function download(info, file) {
 const swap = `
 $ErrorActionPreference = 'Stop'
 Wait-Process -Id $env:ZY_PID -ErrorAction SilentlyContinue
+if (-not [IO.File]::Exists($env:ZY_NEXT)) { exit }
 $target = Join-Path (Split-Path $env:ZY_NEXT) 'app.asar'
 try {
   if ((Get-FileHash -LiteralPath $env:ZY_NEXT).Hash -ne $env:ZY_HASH) { throw 'Checksum mismatch' }
   [IO.File]::Replace($env:ZY_NEXT, $target, "$target.previous")
+  Start-Process -FilePath $env:ZY_EXE
 } catch {
   Add-Type -AssemblyName System.Windows.Forms
   [Windows.Forms.MessageBox]::Show($_.Exception.Message, 'Zodex update failed')
-}
-Start-Process -FilePath $env:ZY_EXE`;
+}`;
 
 function closeHandler({ app, dialog }, active) {
   let closing = false;
@@ -293,8 +294,12 @@ function register({ ipcMain, dialog, app, BrowserWindow, nativeImage }, sky, set
     if (active && running) spinner.start(win);
     else spinner.stop(win);
   });
-  globalThis.zodexCloseWindow = closeHandler({ app, dialog }, () =>
-    sync?.busy() || BrowserWindow.getAllWindows().some(win => working.has(win.webContents)) || globalThis.zyloRetries?.busy() || sky?.isBusy());
+  // Include waiting/approval states, not only windows showing a running spinner.
+  const active = () => sync?.busy() || BrowserWindow.getAllWindows().some(win => working.has(win.webContents)) || globalThis.zyloRetries?.busy() || sky?.isBusy();
+  globalThis.zodexCloseWindow = closeHandler({ app, dialog }, active);
+  const requireUpdateIdle = () => {
+    if (active()) throw Error('Finish all active or pending AI work before updating. Zodex was not restarted.');
+  };
   let busy = false;
   const handle = (action, fn) => ipcMain.handle('zodex:' + action, async (event, ...args) => {
     const frame = event.senderFrame;
@@ -323,20 +328,32 @@ function register({ ipcMain, dialog, app, BrowserWindow, nativeImage }, sky, set
   handle('check', check);
   handle('update', async (win, version) => {
     if (process.platform !== 'win32' || !app.isPackaged) throw Error('Updates require packaged Windows Zodex.');
+    requireUpdateIdle();
     const info = await check();
+    requireUpdateIdle();
     if (!info.version || info.version !== version) throw Error('Release changed. Check again.');
     if (!await confirm(win, `Install Zodex ${version} from FJlevrais/Zodex?`, 'Finish active work first. Zodex will download the app package, quit and restart.', 'Update and restart')) return false;
+    requireUpdateIdle();
     const file = path.join(process.resourcesPath, 'zodex-' + randomUUID() + '.download');
+    let child;
     try {
       await download(info, file);
-      const child = spawn(path.join(process.env.SystemRoot, 'System32/WindowsPowerShell/v1.0/powershell.exe'),
+      requireUpdateIdle();
+      child = spawn(path.join(process.env.SystemRoot, 'System32/WindowsPowerShell/v1.0/powershell.exe'),
         ['-NoProfile', '-NonInteractive', '-Command', swap], { detached: true, windowsHide: true, stdio: 'ignore',
           env: { ...process.env, ZY_PID: String(process.pid), ZY_EXE: process.execPath, ZY_NEXT: file, ZY_HASH: info.digest.slice(7) } });
       await require('node:events').once(child, 'spawn');
       child.unref();
-      setImmediate(() => app.quit());
+      // Do not yield between this last activity check and quitting.
+      requireUpdateIdle();
+      app.quit();
       return true;
-    } catch (err) { await fs.rm(file, { force: true }); throw err; }
+    } catch (err) {
+      // A task may also start while Windows is launching the helper.
+      try { child?.kill(); }
+      finally { await fs.rm(file, { force: true }); }
+      throw err;
+    }
   });
 }
 // Windows tools add PATH in uppercase. A second spelling breaks Start-Process.

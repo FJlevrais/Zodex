@@ -74,8 +74,8 @@ namespace ZodexSetup
                 source.Bounds = new Rectangle(18, 210, 342, 28);
                 source.Text = "View installer source on GitHub (v" + SetupEngine.Version + ")";
                 source.LinkClicked += delegate {
-                    try { Process.Start("https://github.com/C00lkidReal/Zodex/tree/v" + SetupEngine.Version + "/installer"); }
-                    catch { MessageBox.Show("Visit github.com/C00lkidReal/Zodex and open the installer folder."); }
+                    try { Process.Start("https://github.com/FJlevrais/Zodex/tree/v" + SetupEngine.Version + "/installer"); }
+                    catch { MessageBox.Show("Visit github.com/FJlevrais/Zodex and open the installer folder."); }
                 };
                 ContentPanel.Controls.Add(source);
                 SetButtons(true, false, "Next >", true, true, true, true);
