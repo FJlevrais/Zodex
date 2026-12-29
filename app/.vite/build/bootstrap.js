@@ -67,15 +67,67 @@
     var providerPath = path.join(dir, 'zodex-provider.json');
     var CATALOG_PATH = path.join(dir, 'zodex-models.json');
     var profilesPath = path.join(dir, 'zodex-profiles.json');
+    var providerWrites = null;
+    function readProviderFile(file) {
+      return providerWrites?.has(file) ? providerWrites.get(file).data : fs.readFileSync(file, 'utf8');
+    }
+    function writeProviderFile(file, data, options) {
+      if (providerWrites) providerWrites.set(file, { data: data, options: options });
+      else fs.writeFileSync(file, data, options);
+    }
+    function providerFileExists(file) { return providerWrites?.has(file) || fs.existsSync(file); }
+    function saveProviderTransaction(action) {
+      if (providerWrites) throw Error('A provider save is already in progress');
+      var writes = new Map(), result;
+      providerWrites = writes;
+      // Rendering/validation sees staged catalogs and settings, but no selected
+      // provider or user file changes until every write has been prepared.
+      try { result = action(); } finally { providerWrites = null; }
+      var staged = [], committed = false;
+      function remove(file) { try { fs.unlinkSync(file); } catch (error) { if (error.code !== 'ENOENT') return false; } return true; }
+      try {
+        for (var entry of writes) {
+          var file = entry[0], value = entry[1], stat = null;
+          try { stat = fs.statSync(file); } catch (error) { if (error.code !== 'ENOENT') throw error; }
+          var temporary = file + '.zodex-' + require('node:crypto').randomUUID();
+          var item = { file: file, temporary: temporary, previous: temporary + '.previous', existed: !!stat, applied: false, restored: false };
+          staged.push(item);
+          fs.writeFileSync(temporary, value.data, { flag: 'wx', encoding: 'utf8', mode: stat ? stat.mode & 511 : value.options?.mode ?? 384 });
+          // Keep rollback bytes ready before replacing anything: a later full
+          // disk/write failure must not require another write to restore them.
+          if (stat) fs.copyFileSync(file, item.previous, fs.constants.COPYFILE_EXCL);
+        }
+        for (var item of staged) { fs.renameSync(item.temporary, item.file); item.applied = true; }
+        committed = true;
+      } catch (error) {
+        var restoreFailed = false;
+        for (var item of staged.slice().reverse()) {
+          if (!item.applied) continue;
+          try {
+            if (item.existed) fs.renameSync(item.previous, item.file);
+            else fs.unlinkSync(item.file);
+            item.restored = true;
+          } catch (restoreError) { restoreFailed = true; }
+        }
+        if (restoreFailed) throw Error('Provider save failed and previous settings could not be fully restored. Recovery copies were kept beside the settings files. Restart Zodex before sending another request.');
+        throw error;
+      } finally {
+        for (var item of staged) {
+          remove(item.temporary);
+          if (committed || !item.applied || item.restored) remove(item.previous);
+        }
+      }
+      return result;
+    }
     function cleanUrl(v) { return String(v == null ? '' : v).trim().replace(/\/+$/, ''); }
     function readCatalogs() {
-      try { var c = JSON.parse(fs.readFileSync(CATALOG_PATH, 'utf8')); return c && typeof c === 'object' ? c : {}; } catch (e) { return {}; }
+      try { var c = JSON.parse(readProviderFile(CATALOG_PATH)); return c && typeof c === 'object' ? c : {}; } catch (e) { return {}; }
     }
     function writeCatalog(id, provider, models) {
       var all = readCatalogs();
       all[id] = { provider: provider, models: models };
       fs.mkdirSync(dir, { recursive: true });
-      fs.writeFileSync(CATALOG_PATH, JSON.stringify(all, null, 2), 'utf8');
+      writeProviderFile(CATALOG_PATH, JSON.stringify(all, null, 2), 'utf8');
     }
     function validId(id) { return typeof id === 'string' && /^[^,\s\x00-\x1f]{1,512}$/.test(id.trim()); }
     function allModelIds(id) {
@@ -86,14 +138,14 @@
         for (var i = 0; i < c.models.length; i++) if (validId(c.models[i]) && out.indexOf(c.models[i].trim()) < 0) out.push(c.models[i].trim());
         if (out.length) return out;
       }
-      return MODEL_IDS.slice();
+      return key === DEFAULT_PROVIDER.id ? MODEL_IDS.slice() : [];
     }
     function readProvider() {
       var p = null;
-      try { p = JSON.parse(fs.readFileSync(providerPath, 'utf8')); } catch (e) {}
+      try { p = JSON.parse(readProviderFile(providerPath)); } catch (e) {}
       if (!p || typeof p !== 'object') {
         var legacy = {};
-        try { legacy = JSON.parse(fs.readFileSync(profPath, 'utf8')); } catch (e) {}
+        try { legacy = JSON.parse(readProviderFile(profPath)); } catch (e) {}
         p = { id: DEFAULT_PROVIDER.id, name: DEFAULT_PROVIDER.name, wireApi: DEFAULT_PROVIDER.wireApi,
           baseUrl: typeof legacy.baseUrl === 'string' && legacy.baseUrl.trim() ? legacy.baseUrl : DEFAULT_PROVIDER.baseUrl,
           apiKey: typeof legacy.apiKey === 'string' ? legacy.apiKey : '',
@@ -108,20 +160,20 @@
     }
     function writeProvider(p) {
       fs.mkdirSync(dir, { recursive: true });
-      fs.writeFileSync(providerPath, JSON.stringify(p, null, 2), 'utf8');
+      writeProviderFile(providerPath, JSON.stringify(p, null, 2), 'utf8');
     }
     function discover(baseUrl, apiKey, userAgent, wireApi) {
       return new Promise(function (resolve, reject) {
         var base = cleanUrl(baseUrl);
         var m = base.match(/^https?:\/\/[^\/]+/i);
         if (!m) { reject(new Error('Enter a valid http(s) Base URL')); return; }
-        var rootUrl = m[0];
-        var candidates = [base + '/models', rootUrl + '/v1/models', rootUrl + '/models'];
+        // Never replace a custom API/group path with a guessed root endpoint.
+        var candidates = [base + '/models'];
         var seen = {};
         candidates = candidates.filter(function (u) { if (seen[u]) return false; seen[u] = true; return true; });
         var idx = 0;
         function next() {
-          if (idx >= candidates.length) { reject(new Error('No /models endpoint responded. Check the Base URL and API key.')); return; }
+          if (idx >= candidates.length) { reject(new Error('Could not list models at this Base URL. Check the URL and key, or enter an exact model ID and Apply.')); return; }
           var url = candidates[idx++];
           var parsed;
           try { parsed = new URL(url); } catch (e) { next(); return; }
@@ -172,12 +224,12 @@
       var en = parseEnabledModels(o.enabledModels, known);
       o.enabledModels = en.join(',');
       if (en.indexOf(o.discordModel) < 0) o.discordModel = 'auto';
-      if (known.indexOf(o.model) < 0 || en.indexOf(o.model) < 0) o.model = en[0] || prov.model || known[0] || MODEL_IDS[0];
+      if (known.indexOf(o.model) < 0 || en.indexOf(o.model) < 0) o.model = en[0] || prov.model || known[0] || (prov.id === DEFAULT_PROVIDER.id ? MODEL_IDS[0] : '');
       return o;
     }
     function profiles() {
       var list = { xingchiapi: { id: DEFAULT_PROVIDER.id, name: DEFAULT_PROVIDER.name, baseUrl: DEFAULT_PROVIDER.baseUrl, model: MODEL_IDS[0], wireApi: DEFAULT_PROVIDER.wireApi } };
-      try { var saved = JSON.parse(fs.readFileSync(profilesPath, 'utf8')); if (saved && typeof saved === 'object') Object.assign(list, saved); } catch (e) {}
+      try { var saved = JSON.parse(readProviderFile(profilesPath)); if (saved && typeof saved === 'object') Object.assign(list, saved); } catch (e) {}
       var current = readProvider();
       var st = readSettings();
       list[current.id] = Object.assign({}, list[current.id] || {}, current, { model: st.model, enabledModels: st.enabledModels });
@@ -186,7 +238,8 @@
     function publicProvider(p) {
       p = p || {};
       var id = p.id || DEFAULT_PROVIDER.id;
-      return { id: id, name: p.name || DEFAULT_PROVIDER.name, baseUrl: cleanUrl(p.baseUrl || DEFAULT_PROVIDER.baseUrl), model: p.model || MODEL_IDS[0], wireApi: p.wireApi === 'chat' ? 'chat' : 'responses', models: allModelIds(id) };
+      var models = allModelIds(id);
+      return { id: id, name: p.name || DEFAULT_PROVIDER.name, baseUrl: cleanUrl(p.baseUrl || DEFAULT_PROVIDER.baseUrl), model: p.model || models[0] || '', wireApi: p.wireApi === 'chat' ? 'chat' : 'responses', models: models };
     }
     var DEFAULTS = {retry503:'on',
       baseUrl: 'https://xingchiapi.com/v1',
@@ -212,7 +265,7 @@
       var o = {};
       for (var k in DEFAULTS) o[k] = DEFAULTS[k];
       try {
-        var j = JSON.parse(fs.readFileSync(profPath, 'utf8'));
+        var j = JSON.parse(readProviderFile(profPath));
         for (var k2 in DEFAULTS) if (typeof j[k2] === 'string') o[k2] = j[k2];
       } catch (e) {}
       var prov = readProvider();
@@ -230,8 +283,8 @@
       s = sanitizeSettings(s);
       fs.mkdirSync(dir, { recursive: true });
       var old = '';
-      try { old = fs.readFileSync(cfgPath, 'utf8'); } catch (e) { if (e.code !== 'ENOENT') throw e; }
-      if (old && !fs.existsSync(cfgPath + '.bak-zylo')) fs.writeFileSync(cfgPath + '.bak-zylo', old);
+      try { old = readProviderFile(cfgPath); } catch (e) { if (e.code !== 'ENOENT') throw e; }
+      if (old && !providerFileExists(cfgPath + '.bak-zylo')) writeProviderFile(cfgPath + '.bak-zylo', old);
       // Keep everything the app wrote; only replace our keys and provider block.
       var prov = s.provider || readProvider();
       var pid = /^[a-z0-9_]{1,64}$/.test(prov.id || '') ? prov.id : DEFAULT_PROVIDER.id;
@@ -289,7 +342,7 @@
         + 'requires_openai_auth = false\nrequest_max_retries = 6\nstream_max_retries = 6\n'
         + '\n[model_providers.' + pid + '.http_headers]\n'
         + 'User-Agent = ' + tomlStr(ua) + '\n';
-      if (old !== out) fs.writeFileSync(cfgPath, out, 'utf8');
+      if (old !== out) writeProviderFile(cfgPath, out, 'utf8');
     }
     var discord = (function () {
       var net = require('net');
@@ -527,6 +580,7 @@ const skyFinished=new Set();
       const http = require('node:http');
       const https = require('node:https');
       const crypto = require('node:crypto');
+      const compaction = require('./compaction.cjs');
       const opts = options || {};
       const env = typeof process !== 'undefined' && process.env ? process.env : {};
       function clean(v) { return String(v == null ? '' : v).trim().replace(/\/+$/, ''); }
@@ -646,27 +700,31 @@ const skyFinished=new Set();
           response.writeHead(404); response.end(); return;
         }
         // An in-flight request (including any retries) keeps its original provider.
-        const endpoint = currentEndpoint;
-        const provider = opts.provider?.();
+        const selectedProvider = opts.provider?.();
+        const provider = selectedProvider ? { ...selectedProvider } : null;
+        // Resolve both transport and credentials before reading the body. A
+        // settings change or retry must never pair one provider's key with
+        // another provider's endpoint. Providers without a URL are test/legacy
+        // callers that still use setEndpoint().
+        const endpoint = clean(provider?.baseUrl || currentEndpoint);
         const chunks = [];
         try { for await (const chunk of request) chunks.push(chunk); } catch (e) { try { response.destroy(); } catch (e2) {} return; }
-        const body = chunks.length === 1 ? chunks[0] : Buffer.concat(chunks);
+        let body = chunks.length === 1 ? chunks[0] : Buffer.concat(chunks);
         chunks.length = 0;
         const routePath = route.split('?')[0];
         const streamingRoute = request.method === 'POST' && (routePath === '/responses' || routePath === '/responses/compact' || routePath === '/chat/completions');
-        let streamRequested = false, model = '';
+        let streamRequested = false, model = '', compact = false, decoded = false;
         if (streamingRoute) {
           try {
-            const payload = JSON.parse(body.toString('utf8'));
-            streamRequested = payload.stream === true;
-            model = String(payload.model || '').slice(0,80);
-          } catch {}
+            ({body,streamRequested,model,compact,decoded} = await compaction.prepare(body,routePath,request.headers));
+          } catch (error) { compaction.fail(response,error.message); return; }
         }
 
         const headers = {};
         for (const key of Object.keys(request.headers)) headers[key] = request.headers[key];
         for (const key of ['host', 'connection', 'transfer-encoding', 'proxy-authorization', 'upgrade', 'keep-alive', 'accept-encoding', 'content-length']) delete headers[key];
         headers['accept-encoding'] = 'identity';
+        if (decoded) delete headers['content-encoding'];
         if (provider) {
           delete headers.authorization;
           if (provider.apiKey) headers.authorization = 'Bearer ' + provider.apiKey;
@@ -676,9 +734,16 @@ const skyFinished=new Set();
 
         function transportFor() { return endpoint.indexOf('https:') === 0 ? https : http; }
         function upstreamErrorText(statusCode, text) {
+          opts.contextState?.noteRejection(provider || {baseUrl:endpoint},model,statusCode,text);
           let msg = '';
           try { const j = JSON.parse(text); const info = errorInfo(j.error || j); msg = info.message || info.code; } catch (e) { msg = String(text || '').replace(/\s+/g, ' ').trim().slice(0, 300); }
           return msg || ('HTTP ' + statusCode);
+        }
+        function trackModelRejection(reply,status) {
+          if (!opts.contextState || !model || ![400,404].includes(status)) return;
+          let text='';
+          reply.on('data',chunk=>{if(text.length<65536)text+=chunk.toString('utf8').slice(0,65536-text.length)});
+          reply.once('end',()=>opts.contextState.noteRejection(provider || {baseUrl:endpoint},model,status,text));
         }
 
         if (streamingRoute) {
@@ -695,6 +760,14 @@ const skyFinished=new Set();
           recent.push({model,code,time,ms:time-item.start});
           if (recent.length>50) recent.shift();
         }
+        if (compact) {
+          if (response.destroyed) return;
+          let metadata = {}; try { metadata = JSON.parse(request.headers['x-codex-turn-metadata']); } catch {}
+          const threadId = metadata.thread_id || metadata.threadId || request.headers['thread-id'] || request.headers['session-id'];
+          const progress = opts.contextState?.begin(threadId,model,Number(request.headers['content-length'])||body.length,body.length);
+          compaction.forward({endpoint,route,headers,body,response,options:opts,isEnabled:()=>enabled,observe,progress});
+          return;
+        }
         // Plain pass-through for GETs, non-generative POSTs, and when the relay is disabled.
         if (!streamingRoute || !enabled) {
           let finishedPlain = false;
@@ -707,6 +780,7 @@ const skyFinished=new Set();
           response.once('close', function () { if (!finishedPlain) { finishedPlain = true; } });
           try {
             const probe = transportFor().request(endpoint + route, { method: request.method, headers: headers }, function (reply) {
+              trackModelRejection(reply,reply.statusCode);
               if (finishedPlain) { reply.resume(); return; }
               finishedPlain = true;
               try { response.writeHead(reply.statusCode || 502, reply.headers); } catch (e) {}
@@ -812,6 +886,7 @@ const skyFinished=new Set();
           if (waitingTimer.unref) waitingTimer.unref();
         }
         function forwardReply(reply, statusCode) {
+          trackModelRejection(reply,statusCode);
           // Hand a non-retryable response back to the client verbatim (first attempt).
           // Detach the attempt without destroying the upstream request/socket we are piping.
           const maybeStop = stopAttempt; stopAttempt = function () {};
@@ -1076,6 +1151,10 @@ const skyFinished=new Set();
         },
         setEndpoint: setEndpoint,
         getEndpoint: function () { return currentEndpoint; },
+        runtimeUrl: function () {
+          const port = server.address()?.port;
+          return port ? 'http://127.0.0.1:' + port + prefix : '';
+        },
         busy: () => pending.size > 0,
         isEnabled: function () { return enabled; },
         args: function (providerId) {
@@ -1090,7 +1169,8 @@ const skyFinished=new Set();
         close: function () { try { server.close(); } catch (e) {} }
       };
     }
-    var zyloRelay = (function () { try { return globalThis.zyloRetries = createZyloRelay(readProvider().baseUrl, readSettings().retry503 !== 'off', { provider: readProvider, providerId: function () { return readProvider().id; } }); } catch (e) { return null; } })();
+    var contextState = require('./context-state.cjs').create();
+    var zyloRelay = (function () { try { return globalThis.zyloRetries = createZyloRelay(readProvider().baseUrl, readSettings().retry503 !== 'off', { provider: readProvider, contextState, providerId: function () { return readProvider().id; } }); } catch (e) { return null; } })();
 
       var srv = http.createServer(function (req, res) {
       const origin=req.headers.origin||'';
@@ -1143,6 +1223,23 @@ if(u.pathname==='/sky'&&req.method==='POST'){sky.toggle();res.writeHead(204);res
             res.writeHead(200,{'Content-Type':'application/json','Cache-Control':'no-store'});
             res.end(JSON.stringify(zyloRelay?.health() || {state:'gray'})); return;
           }
+          if (u.pathname === '/compaction-progress' && req.method === 'GET') {
+            res.writeHead(200,{'Content-Type':'application/json','Cache-Control':'no-store'});
+            res.end(JSON.stringify({jobs:contextState.snapshot()})); return;
+          }
+          if (u.pathname === '/compaction/cancel' && req.method === 'POST') {
+            const id = JSON.parse(body || '{}').id;
+            const cancelled = typeof id === 'string' && contextState.cancel(id);
+            res.writeHead(cancelled?200:409,{'Content-Type':'application/json','Cache-Control':'no-store'});
+            res.end(JSON.stringify({cancelled})); return;
+          }
+          if (u.pathname === '/model-availability' && req.method === 'GET') {
+            const model = String(u.searchParams.get('model') || readSettings().model).slice(0,512);
+            contextState.availability(readProvider(),model,u.searchParams.get('refresh')==='1').then(result=>{
+              if(res.destroyed)return;
+              res.writeHead(200,{'Content-Type':'application/json','Cache-Control':'no-store'});res.end(JSON.stringify(result));
+            }).catch(()=>{if(!res.destroyed){res.writeHead(503);res.end()}}); return;
+          }
           if (u.pathname === '/config' && req.method === 'GET') {
             var cfgOut = readSettings();
             cfgOut.provider = publicProvider(readProvider());
@@ -1153,6 +1250,13 @@ if(u.pathname==='/sky'&&req.method==='POST'){sky.toggle();res.writeHead(204);res
             res.writeHead(200, { 'content-type': 'application/json' });
             res.end(JSON.stringify(cfgOut));
             return;
+          }
+          if (u.pathname === '/provider-runtime' && req.method === 'GET') {
+            const provider = readProvider(), runtimeUrl = zyloRelay?.runtimeUrl();
+            if (!runtimeUrl) {res.writeHead(503);res.end();return;}
+            res.writeHead(200,{'Content-Type':'application/json','Cache-Control':'no-store'});
+            const connection=require('node:crypto').createHash('sha256').update(JSON.stringify([provider.id,provider.baseUrl,provider.wireApi])).digest('hex');
+            res.end(JSON.stringify({id:provider.id,name:provider.name,model:readSettings().model,wireApi:provider.wireApi,runtimeUrl,connection}));return;
           }
           if (u.pathname === '/discord' && req.method === 'GET') {
             res.writeHead(200, { 'content-type': 'application/json' });
@@ -1194,6 +1298,7 @@ if(u.pathname==='/sky'&&req.method==='POST'){sky.toggle();res.writeHead(204);res
             return;
           }
           if ((u.pathname === '/connect' || u.pathname === '/discover') && req.method === 'POST') {
+            if (u.pathname === '/connect' && zyloRelay?.busy()) throw Error('Finish or stop active requests before switching providers. Nothing was changed.');
             var incC = JSON.parse(body || '{}');
             var savedProfiles = profiles();
             var prevProf = incC.id && Object.prototype.hasOwnProperty.call(savedProfiles, incC.id) ? savedProfiles[incC.id] : null;
@@ -1206,6 +1311,7 @@ if(u.pathname==='/sky'&&req.method==='POST'){sky.toggle();res.writeHead(204);res
             var connKey = String(incC.apiKey || '').trim() || (prevProf && cleanUrl(prevProf.baseUrl) === connBase ? prevProf.apiKey : '');
             var connWire = String(incC.wireApi || 'responses').trim() || 'responses';
             if (connWire !== 'responses' && connWire !== 'chat') throw Error('Invalid protocol');
+            if (connWire === 'chat') throw Error('The bundled CLI requires an OpenAI Responses-compatible provider. Chat Completions-only endpoints are not supported. Choose Responses only if your provider supports it.');
             var connSlug = prevProf ? prevProf.id : 'zylo_' + require('crypto').randomUUID().replace(/-/g, '');
             var connIds = [];
             if (Array.isArray(incC.models)) {
@@ -1218,29 +1324,33 @@ if(u.pathname==='/sky'&&req.method==='POST'){sky.toggle();res.writeHead(204);res
                 res.end(JSON.stringify(found));
                 return;
               }
+              if (zyloRelay?.busy()) throw Error('A request started during provider detection. Finish or stop it, then apply again. Nothing was changed.');
               var provider = { id: connSlug, name: connName, baseUrl: found.baseUrl, apiKey: connKey, userAgent: String(incC.userAgent || '').trim() || (prevProf && prevProf.userAgent) || DEFAULT_PROVIDER.userAgent, wireApi: found.wireApi || connWire };
-              var curC = readSettings();
-              var prevModels = allModelIds(connSlug);
-              fs.mkdirSync(dir, { recursive: true });
-              fs.writeFileSync(profilesPath, JSON.stringify(savedProfiles, null, 2), { mode: 384 });
-              writeCatalog(connSlug, connName, found.models);
-              writeProvider(provider);
-              curC.provider = provider;
-              curC.baseUrl = provider.baseUrl;
-              curC.apiKey = provider.apiKey;
-              curC.userAgent = provider.userAgent;
-              curC.wireApi = provider.wireApi;
-              var choices = [incC.model, prevProf && prevProf.model, found.models[0]];
-              var picked = found.models[0];
-              for (var pi = 0; pi < choices.length; pi++) { if (choices[pi] && found.models.indexOf(choices[pi]) >= 0) { picked = choices[pi]; break; } }
-              curC.model = picked;
-              var prior = prevProf && typeof prevProf.enabledModels === 'string' ? prevProf.enabledModels.split(',') : [];
-              var enabledOut = [];
-              for (var fi = 0; fi < found.models.length; fi++) { var fm = found.models[fi]; if (!prior.length || prior.indexOf(fm) >= 0 || fm === curC.model || prevModels.indexOf(fm) < 0) enabledOut.push(fm); }
-              curC.enabledModels = enabledOut.join(',');
-              curC = sanitizeSettings(curC);
-              fs.writeFileSync(profPath, JSON.stringify(curC, null, 2), 'utf8');
-              writeConfig(curC);
+              var curC = saveProviderTransaction(function () {
+                var curC = readSettings();
+                var prevModels = allModelIds(connSlug);
+                fs.mkdirSync(dir, { recursive: true });
+                writeProviderFile(profilesPath, JSON.stringify(savedProfiles, null, 2), { mode: 384 });
+                writeCatalog(connSlug, connName, found.models);
+                writeProvider(provider);
+                curC.provider = provider;
+                curC.baseUrl = provider.baseUrl;
+                curC.apiKey = provider.apiKey;
+                curC.userAgent = provider.userAgent;
+                curC.wireApi = provider.wireApi;
+                var choices = [incC.model, prevProf && prevProf.model, found.models[0]];
+                var picked = found.models[0];
+                for (var pi = 0; pi < choices.length; pi++) { if (choices[pi] && found.models.indexOf(choices[pi]) >= 0) { picked = choices[pi]; break; } }
+                curC.model = picked;
+                var prior = prevProf && typeof prevProf.enabledModels === 'string' ? prevProf.enabledModels.split(',') : [];
+                var enabledOut = [];
+                for (var fi = 0; fi < found.models.length; fi++) { var fm = found.models[fi]; if (!prior.length || prior.indexOf(fm) >= 0 || fm === curC.model || prevModels.indexOf(fm) < 0) enabledOut.push(fm); }
+                curC.enabledModels = enabledOut.join(',');
+                curC = sanitizeSettings(curC);
+                writeProviderFile(profPath, JSON.stringify(curC, null, 2), 'utf8');
+                writeConfig(curC);
+                return curC;
+              });
               if (zyloRelay) { zyloRelay.setEndpoint(cleanUrl(provider.baseUrl)); zyloRelay.set(curC.retry503 !== 'off'); }
               try { discord.apply(curC); } catch (e) {}
               res.writeHead(200, { 'content-type': 'application/json' });

@@ -17,11 +17,11 @@ uia.py vision.cjs voice.js'''.split()
 EMBEDDED = {'.vite/build/skydive.cjs': ROOT/'sky/main.cjs', '.vite/build/brain.cjs': ROOT/'sky/brain.cjs'}
 EMBEDDED['webview/assets/zodex-icon.png'] = ROOT/'installer/appicon.png'
 MODULES = list(EMBEDDED) + ['webview/index.html'] + ['.vite/build/' + name for name in
-    'bootstrap.js main-CMg-5md_.js src-DBVh5FZA.js preload.js workspace.cjs mobile.cjs'.split()] + ['webview/assets/' + name for name in
+    'bootstrap.js compaction.cjs context-state.cjs main-CMg-5md_.js src-DBVh5FZA.js preload.js workspace.cjs mobile.cjs'.split()] + ['webview/assets/' + name for name in
     '''commands.js composer-CQBq_Awk.js dropdown-Cq1gji_m.js flower.svg local-remote-selection-DRnEOc8g.js
     model-and-reasoning-dropdown-Dck20oeZ.js model-list-filter-BOpqDcyc.js picker.css picker.js
     thread-app-shell-chrome-Cuq8EJLE.js thread-context-inputs-B6tQCr7t.js
-    zylo-settings.js zodex-release.js metrics.mjs workspace.mjs workspace.css thread-startup.mjs qrcode.mjs
+    zylo-settings.js zodex-release.js metrics.mjs workspace.mjs workspace.css context-policy.mjs context-controls.mjs provider-routing.mjs provider-menu.mjs thread-startup.mjs qrcode.mjs use-permissions-mode-H7h2gKaw.js
     app-main-CGDE2lG3.js appearance-settings-BqBN0lta.js galaxy2018.png galaxy2018-preview.png'''.split()]
 
 
@@ -38,6 +38,38 @@ CLOUD_QUERIES = {
 
 
 def prepare_module(name, data):
+    # The CLI defaults to the rollout's original provider on resume. Route local
+    # starts/resumes/forks explicitly; leave remote hosts and other RPCs alone.
+    if name == 'webview/assets/thread-context-inputs-B6tQCr7t.js':
+        changes = [
+            (b'async sendRequest(e,t,n){if(this.dispatchMessage==null)',
+             b'async sendRequest(e,t,n){t=await zxProviderRequest(this.hostId,e,t,id=>this.sendRequest(`thread/read`,{threadId:id,includeTurns:false}));if(this.dispatchMessage==null)'),
+            (b'async prewarmThreadStart(e,t){if(this.dispatchMessage==null)',
+             b'async prewarmThreadStart(e,t){e=await zxProviderRequest(this.hostId,`thread/start`,e);if(this.dispatchMessage==null)'),
+            (b'this.dispatchMessage(`mcp-request`,{request:r,hostId:this.hostId}),i}async prewarmThreadStart',
+             b'this.dispatchMessage(`mcp-request`,{request:r,hostId:this.hostId}),i.then(result=>zxProviderResult(this.hostId,e,t,result),error=>{zxProviderResult(this.hostId,e,t);throw error})}async prewarmThreadStart'),
+            (b'this.dispatchMessage(`thread-prewarm-start`,{request:n,hostId:this.hostId}),r}emitRequestStartedEvent',
+             b'this.dispatchMessage(`thread-prewarm-start`,{request:n,hostId:this.hostId}),r.then(result=>zxProviderResult(this.hostId,`thread/start`,e,result),error=>{zxProviderResult(this.hostId,`thread/start`,e);throw error})}emitRequestStartedEvent'),
+        ]
+        for original, replacement in changes:
+            if data.count(replacement) == 1:
+                continue
+            if data.count(original) != 1:
+                raise ValueError('Unsupported provider request client')
+            data = data.replace(original, replacement)
+        binding = b'import {prepareProviderRequest as zxProviderRequest,finishProviderRequest as zxProviderResult} from "./provider-routing.mjs";\n'
+        if binding not in data:
+            data = binding + data
+    if name == 'webview/assets/model-and-reasoning-dropdown-Dck20oeZ.js':
+        original = b'children:[G,K,Z,Q]'
+        replacement = b'children:[G,K,T.jsx(zxProviderMenu,{Submenu:D,disabled:U,onClose:()=>{R?.(false)}}),Z,Q]'
+        if data.count(replacement) != 1:
+            if data.count(original) != 1:
+                raise ValueError('Unsupported provider dropdown')
+            data = data.replace(original, replacement)
+        binding = b'import {ProviderMenu as zxProviderMenu} from "./provider-menu.mjs";\n'
+        if binding not in data:
+            data = binding + data
     if name == '.vite/build/src-DBVh5FZA.js':
         # Chrome's native host has a separate resolver from desktop chat. Only
         # select the app's own package, never an arbitrary environment override.
@@ -60,7 +92,7 @@ def prepare_module(name, data):
     query, fallback = CLOUD_QUERIES[name]
     binding = b'import {hasCloudAccount as zxCloudAccount} from "./thread-startup.mjs";\n'
     guarded = b'if(!await zxCloudAccount())return ' + fallback + b';' + query
-    if data.startswith(binding) and guarded in data:
+    if binding in data and guarded in data:
         return data
     if data.count(query) != 1:
         raise ValueError('Unsupported cloud query in '+name)

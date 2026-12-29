@@ -61,7 +61,7 @@
   }
 
   const MODEL_HELP = '/model [model-id]';
-  const CONNECT_HELP = '/connect <base-url> [api-key] [provider-name] [wire_api=chat|responses] | /connect status';
+  const CONNECT_HELP = '/connect <base-url> [api-key] [provider-name] [wire_api=responses] | /connect status';
 
   function providerLabel(cfg) {
     return cfg.provider?.name || 'Xingchi API';
@@ -97,6 +97,7 @@
       toast(CONNECT_HELP, true);
       return;
     }
+    await window.zyWithProviderSwitch(async()=>{
     toast('Detecting models for ' + baseUrl + '...');
     const res = await fetch(API + '/connect', {
       method: 'POST',
@@ -107,6 +108,7 @@
     if (!res.ok || !data.ok) throw new Error(data.error || 'Could not connect');
     await window.zyApplyModels(true);
     toast('Connected ' + data.provider.name + ' | ' + data.models.length + ' models');
+    });
   }
 
   async function handleModel(args) {

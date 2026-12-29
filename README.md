@@ -72,6 +72,7 @@ Save editor buffers first. File snapshots require a Git repository root with a c
 
 | Release | Changes in FJlevrais/Zodex |
 | --- | --- |
+| Unreleased · source | [Provider switching in the composer](docs/PROVIDERS.md), corrected custom-provider routing for existing chats, restored approval controls, and [safer compaction with progress, cancellation, optional early checkpoints and model warnings](docs/COMPACTION.md). Download links above remain on Windows 2.3.2. |
 | [Windows 2.3.2](https://github.com/FJlevrais/Zodex/releases/tag/v2.3.2) | New Zodex logo for windows, the installer, executable, shortcuts and tray. Use the full installer to update all icons. |
 | [Android 1.12.2 RC](https://github.com/FJlevrais/Zodex/releases/tag/android-16-rc) | Updated the launcher icon to match Windows. |
 | [Windows 2.3.1](https://github.com/FJlevrais/Zodex/releases/tag/v2.3.1) | Fixed a main-process error when Windows taskbar overlays are unavailable during a task or on shutdown. |

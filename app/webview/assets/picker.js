@@ -1,5 +1,11 @@
 (()=>{
   const API = 'http://127.0.0.1:47831';
+  const routing = import('./provider-routing.mjs');
+  window.zyAssertProviderIdle = async () => (await routing).assertProviderIdle(window.zyloLocalManager);
+  window.zyWithProviderSwitch = async action => {
+    const release=(await routing).beginProviderSwitch(window.zyloLocalManager);
+    try{return await action()}finally{release()}
+  };
   const MODEL_LABEL = {
     'gpt-6.3-astra': 'GPT-6.3 Astra',
     'gpt-6.2-astra': 'GPT-6.2 Astra',
@@ -30,33 +36,27 @@
     const data=await response.json();
     localStorage.setItem('zylo-connected-models',data.models.join(','));
     localStorage.setItem('zylo-enabled-models',data.enabledModels);
-    window.dispatchEvent(new CustomEvent('zylo-catalog',{detail:{model:data.model,models:data.models,enabledModels:data.enabledModels}}));
+    localStorage.setItem('zylo-model-provider',data.provider.id);
+    window.dispatchEvent(new CustomEvent('zylo-catalog',{detail:{model:data.model,models:data.models,enabledModels:data.enabledModels,provider:data.provider}}));
     return data;
   }
   const trigger = '[data-codex-intelligence-trigger]';
-  const composerControl = () => Array.from(document.querySelectorAll(trigger)).find(b=>b.getClientRects().length)?.zyModelControl;
-  let pendingRefresh;
+  const composerControl = () => {
+    const control=Array.from(document.querySelectorAll(trigger)).find(b=>b.getClientRects().length)?.zyModelControl;
+    return control?.hostId==='local' && control.modelProvider!=='codex_vscode_copilot' ? control : undefined;
+  };
   window.zyApplyModels = async function(providerChanged=false) {
     const data = await loadConfig();
     const manager = window.zyloLocalManager;
     const control = composerControl();
-    if (control && control.model !== data.model) await control.select(data.model);
+    if (control && (providerChanged || control.model !== data.model)) await control.select(data.model);
     else if (manager) await manager.sendRequest('config/batchWrite', {
       edits:[{keyPath:'model', value:data.model, mergeStrategy:'upsert'}],
       filePath:null, expectedVersion:null, reloadUserConfig:true
     });
-    if (!manager || !providerChanged) return;
-    // The wire protocol and provider are selected when the local worker starts.
-    // Reconnect only that worker, and never cut off an active turn.
-    clearTimeout(pendingRefresh);
-    const refresh = () => {
-      if (manager.getHasInProgressLocalConversation() || manager.getCachedConversations().some(c => c.threadRuntimeStatus?.type === 'active')) {
-        pendingRefresh = setTimeout(refresh, 1000);
-        return;
-      }
-      manager.dispatchMessageFromView('codex-app-server-restart', {hostId:manager.getHostId()});
-    };
-    refresh();
+    // Every local thread uses the same relay. The next explicit turn selects
+    // this connection's model, so no queued or unacknowledged worker restart.
+    if(providerChanged)manager?.clearPrewarmedThreads?.();
   };
   function remember(provider,id) {
     try {
@@ -64,6 +64,25 @@
       localStorage.setItem('zy-recent',JSON.stringify([[provider,id],...recent.filter(([p,m])=>p!==provider||m!==id)].slice(0,6)));
     } catch {}
   }
+  async function activate(data,provider,model) {
+    const same=provider.id===data.provider.id;
+    const save=async()=>{
+    const enabled=new Set(data.enabledModels.split(','));enabled.add(model);
+    const body=same?{model,provider:{id:provider.id},enabledModels:[...enabled].join(',')}:{...provider,model};
+    const response=await fetch(API+(same?'/config':'/connect'),{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+    if(!response.ok)throw Error((await response.json().catch(()=>null))?.error||'Could not save the provider and model. Reopen the menu and try again.');
+    remember(provider.id,model);await window.zyApplyModels(!same);
+    };
+    return same?save():window.zyWithProviderSwitch(save);
+  }
+  window.zySelectProvider=async function(id) {
+    const data=await loadConfig(),provider=data.providers.find(p=>p.id===id);
+    if(!provider)throw Error('Provider no longer exists. Reopen Providers & models.');
+    if(id===data.provider.id)return window.zyPicker();
+    await activate(data,provider,provider.model);
+    window.__zyToast?.('Switched to '+provider.name+' / '+modelLabel(provider.model)+'.');
+  };
+  window.zyManageProviders=()=>providerForm(false);
   window.zyPicker = async function(add = false, requestedModel) {
     if(add) return providerForm(true);
     if(document.getElementById('zy-picker')) return;
@@ -109,13 +128,7 @@
       if(same&&id===active){dialog.close();return}
       saving=true;
       try{
-        const enabled=new Set(data.enabledModels.split(','));
-        enabled.add(id);
-        const body=same?{model:id,provider:{id:p.id},enabledModels:[...enabled].join(',')}:{...p,model:id};
-        const res=await fetch(API+(same?'/config':'/connect'),{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
-        if(!res.ok)throw Error('Could not save the model. Reopen the menu and try again.');
-        remember(p.id,id);
-        await window.zyApplyModels(!same);
+        await activate(data,p,id);
         dialog.close();
       }catch(e){message(e.message);saving=false}
     }
@@ -169,7 +182,8 @@
     const select = ()=>el('select',{class:'zy-input zy-select'});
     const button = (text,onclick)=>el('button',{type:'button',class:'zy-btn',text,onclick});
     const provider=select(), model=select(), wire=select(), name=input('Provider name'), url=input('https://example.com/v1','url'), key=input('Optional','password'), manual=input('Exact model ID');
-    wire.append(new Option('Responses','responses'),new Option('Chat Completions','chat'));
+    const chatOption=new Option('Chat Completions (not supported by bundled CLI)','chat');chatOption.disabled=true;
+    wire.append(new Option('Responses','responses'),chatOption);
     const status=el('div',{role:'status',style:'font-size:13px;overflow-wrap:anywhere'});
     const row=(...items)=>el('div',{style:'display:flex;gap:8px;align-items:center'},items);
     let current, ids=[], list=[];
@@ -194,8 +208,13 @@
     url.oninput=()=>{ids=[];render();key.placeholder='API key for this endpoint';};
     provider.onchange=change;
     async function request(apply) {
+      if(apply)return window.zyWithProviderSwitch(()=>performRequest(true)).catch(error=>{status.textContent=error.message});
+      return performRequest(false);
+    }
+    async function performRequest(apply) {
       try {
         if(!/^https?:\/\//i.test(url.value.trim()) || !url.checkValidity()) throw Error('Enter an HTTP or HTTPS base URL.');
+        if(wire.value!=='responses')throw Error('This CLI requires an OpenAI Responses-compatible endpoint. Chat Completions-only providers are not supported.');
         if(apply && manual.value.trim()) addId();
         box.inert=true; status.textContent=apply && ids.length?'Saving…':'Detecting models…';
         const body={id:current?.id,baseUrl:url.value.trim(),name:name.value.trim(),apiKey:key.value.trim(),wireApi:wire.value,models:ids,model:model.value};
@@ -208,11 +227,11 @@
         }
         remember(result.provider.id,model.value||result.models[0]);
         await window.zyApplyModels(true);
-        dialog.close(); window.__zyToast('Provider saved. Active turns can finish first.');
+        dialog.close(); window.__zyToast?.('Provider saved. Local chats now use '+result.provider.name+'.');
       } catch(err){status.textContent=err.message;} finally {box.inert=false;}
     }
     const apply=button('Apply',()=>request(true)); apply.classList.add('zy-primary');
-    box.append(el('strong',{text:'Providers & models',style:'font-size:18px'}),field('Provider',provider),field('Display name',name),field('Base URL',url),field('API key',key),field('API format',wire),button('Detect models',()=>request(false)),field('Default model',model),row(manual,button('Add model',()=>{try{addId()}catch(e){status.textContent=e.message}})),status,row(button('Cancel',()=>dialog.close()),apply));
+    box.append(el('strong',{text:'Providers & models',style:'font-size:18px'}),field('Provider',provider),field('Display name',name),field('Base URL',url),field('API key',key),field('API format',wire),button('Detect models',()=>request(false)),field('Default model',model),el('small',{text:'No model-list endpoint? Enter the provider’s exact model ID below, then Apply. Xingchi model aliases are not assumed for custom providers.'}),row(manual,button('Add model',()=>{try{addId()}catch(e){status.textContent=e.message}})),status,row(button('Cancel',()=>dialog.close()),apply));
     dialog.append(box); document.body.append(dialog); dialog.onclose=()=>dialog.remove(); dialog.showModal();
     dialog.onkeydown=e=>e.stopPropagation();
     try {

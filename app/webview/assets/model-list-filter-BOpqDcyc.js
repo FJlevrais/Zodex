@@ -14,8 +14,10 @@ const ZYLO_API = `http://127.0.0.1:47831`;
 let __zyModelCache = null;
 let __zyEnabledAt = 0;
 let configuredModel;
+let configuredProvider;
 window.addEventListener('zylo-catalog', ({detail}) => {
   configuredModel = detail.model;
+  configuredProvider = detail.provider?.id || configuredProvider;
   __zyModelCache = zyloCatalog(detail);
   __zyEnabledAt = Date.now();
 });
@@ -32,8 +34,8 @@ function zyloConfig() {
 
 function zyloCatalog(config) {
   let ids = [];
-  try { ids = (localStorage.getItem(`zylo-connected-models`) || ``).split(`,`).map(s => s.trim()).filter(Boolean); } catch (e) {}
-  if (Array.isArray(config && config.models) && config.models.length) ids = config.models;
+  try { if(config.provider?.id===localStorage.getItem('zylo-model-provider'))ids = (localStorage.getItem(`zylo-connected-models`) || ``).split(`,`).map(s => s.trim()).filter(Boolean); } catch (e) {}
+  if (Array.isArray(config && config.models)) ids = config.models;
   const enabled = String(config.enabledModels || '').split(',').filter(Boolean);
   if (enabled.length) ids = enabled;
   const seen = new Set();
@@ -48,10 +50,11 @@ function zyloEnabledIds() {
   if (__zyModelCache === null || now - __zyEnabledAt > 1200) {
     const cfg = zyloConfig();
     configuredModel = cfg.model;
+    configuredProvider = cfg.provider?.id || configuredProvider;
     __zyModelCache = zyloCatalog(cfg);
     __zyEnabledAt = now;
   }
-  return __zyModelCache.length ? __zyModelCache : ZYLO_ALL_MODELS.slice();
+  return __zyModelCache.length || configuredProvider&&configuredProvider!=='xingchiapi' ? __zyModelCache : ZYLO_ALL_MODELS.slice();
 }
 
 function zyloList(models, defaultModel) {

@@ -1,3 +1,4 @@
+import {buildContextPreferences} from './context-controls.mjs';
 // Zylo custom API settings integration for Codex desktop (English UI).
 // - Account chip (name + plan) under "Settings" in the main sidebar.
 // - "Zylo Settings" tab pinned at the bottom of the Settings sidebar.
@@ -1146,7 +1147,7 @@ function buildSkyButton() {
   }
 function organizeSettings(wrap, header) {
   const groups = new Map([
-    ['Connection', ['Connection', 'Model']],
+    ['Connection', ['Connection', 'Model', 'Context & checkpoints']],
     ['Appearance', ['Appearance & notifications']],
     ['Skydive', ['Skydive']], ['Voice', ['Voice input']],
     ['Discord', ['Discord Rich Presence']],
@@ -1234,6 +1235,7 @@ function organizeSettings(wrap, header) {
         ])),
       section('Account', 'Local profiles change your sidebar only, not your subscription.',
         profileEditor()),
+      section('Context & checkpoints','Progress is shown during compaction. These controls do not change your selected chat model.',buildContextPreferences()),
       section('Appearance & notifications','Choose a theme and task sounds.',skyPreferences()),section('Model', 'Choose the default for new conversations.',
         el('div', { class: 'flex flex-col gap-3' }, [
           field('Default model', inModel),
