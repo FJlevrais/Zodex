@@ -238,7 +238,7 @@ namespace ZodexSetup
             {
                 string raw = (folderBox.Text ?? "").Trim().Trim('"');
                 if (raw.Length == 0) throw new Exception("Choose a destination folder.");
-                string full = Path.GetFullPath(raw);
+                string full = SetupEngine.InstallPath(raw);
                 string root = Path.GetPathRoot(full) ?? "";
                 if (full.TrimEnd('\\', '/').Length <= root.TrimEnd('\\', '/').Length)
                     throw new Exception("Choose a folder on a drive, not the drive root.");
@@ -331,15 +331,13 @@ namespace ZodexSetup
                 {
                     try
                     {
-                        string exe = Path.Combine(targetFolder, "Codex.exe");
-                        if (File.Exists(exe))
-                        {
-                            ProcessStartInfo psi = new ProcessStartInfo(exe);
-                            psi.WorkingDirectory = targetFolder;
-                            Process.Start(psi);
-                        }
+                        Process.Start(SetupEngine.ApplicationStartInfo(targetFolder));
                     }
-                    catch { }
+                    catch (Exception ex)
+                    {
+                        MessageBox.Show(this, "Zodex was installed, but could not start.\r\n\r\n" + ex.Message,
+                            "Zodex Desktop", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                    }
                 }
             }
             Close();
@@ -351,6 +349,7 @@ namespace ZodexSetup
         [STAThread]
         private static int Main(string[] args)
         {
+            SetupEngine.InitializePathHandling();
             if (args.Length >= 2 && args[0] == "--install")
             {
                 try

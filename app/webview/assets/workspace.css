@@ -25,7 +25,25 @@
 #zx-meter { font-size:11px; font-variant-numeric:tabular-nums; gap:5px; padding:4px 6px }
 #zx-meter[data-level=medium] { --mint:#dba038 }
 #zx-meter[data-level=high] { --mint:#ef7062 }
+[data-zx-approval-control] { display:inline-flex; align-items:center; flex:none }
+[data-zx-approval-control] [class*="_labelXs_"] { display:inline !important }
 #zx-meter::before { content:''; width:15px; height:15px; border-radius:50%; background:conic-gradient(var(--mint) var(--fill,0%), var(--line) 0); mask:radial-gradient(circle, transparent 44%, black 48%) }
+#zx-chat-context-menu {position:fixed;z-index:10020;min-width:156px;padding:5px;border:1px solid color-mix(in srgb,currentColor 16%,transparent);border-radius:11px;background:var(--color-token-bg-primary,Canvas);color:var(--color-token-foreground,CanvasText);box-shadow:0 12px 36px #0004}
+#zx-chat-context-menu[hidden] {display:none}
+#zx-chat-context-menu button {display:flex;align-items:center;gap:9px;width:100%;padding:8px 10px;border:0;border-radius:7px;background:transparent;color:#e5484d;text-align:left;font:inherit;cursor:pointer}
+#zx-chat-context-menu button:hover {background:color-mix(in srgb,#e5484d 12%,transparent)}
+#zx-chat-context-menu button:focus-visible {outline:2px solid #e5484d;outline-offset:1px}
+@media (prefers-reduced-motion:reduce) {.zx-thinking-fill::after {animation:none!important}}
+html[data-zx-performance=low] {scroll-behavior:auto!important}
+html[data-zx-performance=low] :is(dialog,[role=dialog])::backdrop {backdrop-filter:none!important}
+.file-source-loading-indicator {display:flex;flex-direction:column;align-items:center;gap:12px;color:var(--color-token-text-secondary);font-size:13px}
+.file-source-loading-indicator__spinner {width:23px;height:23px;border:2px solid color-mix(in srgb,currentColor 18%,transparent);border-top-color:var(--color-token-text-link-foreground,#7885ff);border-radius:50%;animation:file-source-spin .85s linear infinite}
+@keyframes file-source-spin {to {transform:rotate(360deg)}}
+@media (prefers-reduced-motion:reduce) {.file-source-loading-indicator__spinner {animation-duration:1.8s}}
+.zy-low-end-toggle {display:grid;grid-template-columns:20px minmax(0,1fr);align-items:center;column-gap:10px;row-gap:4px;cursor:pointer}
+.zy-low-end-toggle input {grid-row:span 2}
+.zy-low-end-toggle span {font-weight:550}
+.zy-low-end-toggle small {opacity:.68;line-height:1.45}
 #zx-workspace {
   margin:auto; padding:22px; width:min(660px,94vw); max-height:84vh; overflow:auto;
   background:var(--color-token-bg-primary,Canvas); border:1px solid var(--line); border-radius:21px;
@@ -73,3 +91,8 @@
 #zx-workspace.mobile-view nav {display:none}
 #zx-workspace.mobile-view .sync-log {max-height:54vh;scrollbar-width:thin;padding:0 12px}
 #zx-workspace textarea {width:100%;min-height:70px;border:1px solid var(--line);background:var(--tint);color:inherit;border-radius:12px;padding:12px;margin:10px 0;resize:vertical}
+
+/* Keep context usage immediately left of the model picker on one line. */
+[data-zx-model-controls] { display:inline-flex !important; flex-flow:row nowrap !important; align-items:center; gap:4px; min-width:0; vertical-align:middle }
+[data-zx-model-controls] > [data-codex-intelligence-trigger] { min-width:0; flex:0 1 auto }
+[data-zx-model-controls] > #zx-meter { flex:0 0 auto; white-space:nowrap }

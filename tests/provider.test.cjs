@@ -193,51 +193,38 @@ test('provider preparation uses loopback only and protects running tasks, includ
   assert.doesNotThrow(()=>assertProviderIdle({getCachedConversations:()=>[]}));
   for(const chat of [{requests:[{}]},{threadRuntimeStatus:{type:'active'}},{turns:[{status:'inProgress'}]}])assert.throws(()=>assertProviderIdle({getCachedConversations:()=>[chat]}),/Nothing was changed/);
 });
-test('only successful local connections are remembered; later resumes keep chat-specific model settings',async t=>{
-  const {prepareProviderRequest,finishProviderRequest}=await routing();
+test('chat model selection routes only that conversation and preserves normal turns and Copilot',async t=>{
+  const {prepareProviderRequest,finishProviderRequest,selectChatModel}=await import('../app/webview/assets/provider-routing.mjs?per-chat-test');
   const saved=Object.fromEntries(['window','fetch','localStorage'].map(key=>[key,Object.getOwnPropertyDescriptor(global,key)]));
   t.after(()=>{for(const [key,value] of Object.entries(saved)){if(value===undefined)delete global[key];else Object.defineProperty(global,key,value)}});
-  const storage=new Map();global.localStorage={getItem:key=>storage.get(key)||null,setItem:(key,value)=>storage.set(key,value)};
-  global.window={zyloLocalManager:{getConversation:()=>({modelProvider:'xingchiapi'})}};
-  let runtime={id:'custom',name:'Custom',model:'selected-model',runtimeUrl:'http://127.0.0.1:49000/relay',wireApi:'responses'};
-  global.fetch=async()=>({ok:true,json:async()=>runtime});
-  const params={threadId:'old-chat',model:null};
-  const first=await prepareProviderRequest('local','thread/resume',params);
-  assert.equal(first.model,'selected-model');assert.equal(storage.size,0);
-  const result={thread:{id:'old-chat'}};assert.equal(finishProviderRequest('local','thread/resume',first,result),result);
-  const next=await prepareProviderRequest('local','thread/resume',params);assert.equal(next.model,null);assert.equal(next.modelProvider,'xingchiapi');
-  runtime={...runtime,id:'another',model:'another-selected'};
-  const switched=await prepareProviderRequest('local','thread/resume',params);assert.equal(switched.model,'another-selected');
-  global.window={};let readId;
-  const uncached=await prepareProviderRequest('local','thread/resume',{threadId:'uncached-chat'},async id=>{readId=id;return {thread:{modelProvider:'original'}}});
-  assert.equal(readId,'uncached-chat');assert.equal(uncached.modelProvider,'original');assert.equal(uncached.config['model_providers.original'].base_url,runtime.runtimeUrl);
-});
-test('loaded chats use the explicitly selected provider model on their next turn, without altering normal turns or Copilot',async t=>{
-  const {prepareProviderRequest,finishProviderRequest,beginProviderSwitch}=await import('../app/webview/assets/provider-routing.mjs?loaded-turn');
-  const saved=Object.fromEntries(['window','fetch','localStorage'].map(key=>[key,Object.getOwnPropertyDescriptor(global,key)]));
-  t.after(()=>{for(const [key,value] of Object.entries(saved)){if(value===undefined)delete global[key];else Object.defineProperty(global,key,value)}});
-  const storage=new Map();global.localStorage={getItem:key=>storage.get(key)||null,setItem:(key,value)=>storage.set(key,value)};
-  let provider='xingchiapi',runtime={id:'xingchiapi',connection:'old-endpoint',name:'Original',model:'original-model',wireApi:'responses',runtimeUrl:'http://127.0.0.1:49000/relay'};
-  const manager={getConversation:()=>({modelProvider:provider}),getCachedConversations:()=>[],getHasInProgressLocalConversation:()=>false};
-  global.window={zyloLocalManager:manager};global.fetch=async()=>({ok:true,json:async()=>runtime});
-  const params={threadId:'loaded-chat',model:'chat-specific-model',effort:'high',approvalPolicy:'on-request',collaborationMode:{mode:'default',settings:{model:'chat-specific-model',reasoning_effort:'high'}}};
-  const normal=await prepareProviderRequest('local','turn/start',params);assert.deepEqual(normal,params);finishProviderRequest('local','turn/start',normal,{});
-  const release=beginProviderSwitch(manager);
-  await assert.rejects(prepareProviderRequest('local','turn/start',params),/Provider change in progress/);
-  assert.throws(()=>beginProviderSwitch(manager),/Nothing was changed/);
-  runtime={...runtime,id:'custom',connection:'new-endpoint',model:'custom-selected'};release();
+  const storage=new Map(),bindings=[];
+  global.localStorage={getItem:key=>storage.get(key)||null,setItem:(key,value)=>storage.set(key,value)};
+  const runtimes={original:{id:'original',name:'Original',models:['original-model'],model:'original-model',connection:'original-endpoint',runtimeUrl:'http://127.0.0.1:49000/original',wireApi:'responses'},custom:{id:'custom',name:'Custom',models:['exact-model'],model:'exact-model',connection:'custom-endpoint',runtimeUrl:'http://127.0.0.1:49000/custom',wireApi:'responses'}};
+  global.window={zyloLocalManager:{getConversation:id=>({modelProvider:id==='native'?'codex_vscode_copilot':'original'})}};
+  global.fetch=async(url,options)=>{
+    if(url.endsWith('/bind')){bindings.push(JSON.parse(options.body));return {ok:true}}
+    const id=new URL(url).searchParams.get('providerId');return {ok:true,json:async()=>runtimes[id]};
+  };
+  const params={threadId:'chat-one',model:'chat-specific',effort:'high',approvalPolicy:'on-request',collaborationMode:{mode:'default',settings:{model:'chat-specific',reasoning_effort:'high'}}};
+  const normal=await prepareProviderRequest('local','turn/start',params);
+  assert.deepEqual(normal,params);await finishProviderRequest('local','turn/start',normal,{});
+  await selectChatModel('local','chat-one',{providerId:'custom',model:'exact-model',reasoningEffort:'medium'});
   const changed=await prepareProviderRequest('local','turn/start',params);
-  assert.equal(changed.model,'custom-selected');assert.equal(changed.collaborationMode.settings.model,'custom-selected');
-  assert.equal(changed.effort,'high');assert.equal(changed.approvalPolicy,'on-request');assert.equal(changed.collaborationMode.settings.reasoning_effort,'high');
-  assert.equal(params.model,'chat-specific-model');assert.ok(!('modelProvider' in changed));assert.ok(!('config' in changed));
-  assert.throws(()=>beginProviderSwitch(manager),/chat is connecting/);
-  finishProviderRequest('local','turn/start',changed,{});
-  const later=await prepareProviderRequest('local','turn/start',params);assert.deepEqual(later,params);finishProviderRequest('local','turn/start',later,{});
-  runtime={...runtime,connection:'edited-endpoint',model:'edited-selected'};
-  const edited=await prepareProviderRequest('local','turn/start',params);assert.equal(edited.model,'edited-selected');finishProviderRequest('local','turn/start',edited,{});
-  const failed=await prepareProviderRequest('local','thread/start',{model:'manual'});finishProviderRequest('local','thread/start',failed);
-  beginProviderSwitch(manager)();assert.throws(()=>beginProviderSwitch(null),/not ready/);
-  provider='codex_vscode_copilot';global.fetch=()=>{throw Error('Copilot must not consult local provider settings')};
-  assert.equal(await prepareProviderRequest('local','turn/start',params),params);
-  assert.equal(await prepareProviderRequest('local','thread/start',{modelProvider:provider,model:'copilot-model'}).then(value=>value.model),'copilot-model');
+  assert.equal(changed.model,'exact-model');assert.equal(changed.effort,'medium');assert.equal(changed.approvalPolicy,'on-request');
+  assert.equal(changed.collaborationMode.settings.model,'exact-model');assert.equal(params.model,'chat-specific');
+  assert.deepEqual(bindings.at(-1),{threadId:'chat-one',connection:'custom-endpoint',model:'exact-model',reasoningEffort:'medium'});
+  const other={...params,threadId:'chat-two'};assert.deepEqual(await prepareProviderRequest('local','turn/start',other),other);
+  const resume=await prepareProviderRequest('local','thread/resume',{threadId:'chat-one'});
+  assert.equal(resume.modelProvider,'original');assert.equal(resume.config['model_providers.original'].base_url,runtimes.custom.runtimeUrl);
+  global.fetch=()=>{throw Error('Native and remote chats must not use a local provider')};
+  const native={threadId:'native',model:'native-model'};assert.equal(await prepareProviderRequest('local','turn/start',native),native);
+  assert.equal(await prepareProviderRequest('remote','turn/start',params),params);
+});
+
+test('a mismatched runtime provider is rejected before routing a request',async t=>{
+  const saved=Object.fromEntries(['window','fetch','localStorage'].map(key=>[key,Object.getOwnPropertyDescriptor(global,key)]));
+  t.after(()=>{for(const [key,value] of Object.entries(saved)){if(value===undefined)delete global[key];else Object.defineProperty(global,key,value)}});
+  global.window={zyloLocalManager:{getConversation:()=>({modelProvider:'original'})}};
+  global.localStorage={getItem:()=>null};global.fetch=async()=>({ok:true,json:async()=>({id:'other',runtimeUrl:'http://127.0.0.1:49000/relay'})});
+  const {prepareProviderRequest}=await routing();await assert.rejects(prepareProviderRequest('local','thread/resume',{threadId:'chat'}),/different provider/);
 });

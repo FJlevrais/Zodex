@@ -2,10 +2,20 @@ export function localDay(date = new Date()) {
   return [date.getFullYear(), date.getMonth() + 1, date.getDate()].map(x => String(x).padStart(2, '0')).join('-');
 }
 
+// Per-request usage represents the current context; lifetime totals do not.
 export function context(info) {
-  const capacity = info?.modelContextWindow, used = info?.last?.totalTokens;
-  if (!(capacity > 0) || !Number.isFinite(used) || used < 0) return null;
-  return { capacity, used, remaining: Math.max(0, capacity - used), percent: Math.min(100, Math.round(100 * used / capacity)) };
+  const data=info?.tokenUsage??info?.token_usage??info;
+  const last=data?.last??data?.lastUsage??data?.last_usage??data?.lastTokenUsage??data?.last_token_usage??data;
+  const numeric=value=>value==null||value===''?NaN:Number(value);
+  const capacity=numeric(data?.modelContextWindow??data?.model_context_window??data?.contextWindow??data?.context_window);
+  let used=numeric(last?.totalTokens??last?.total_tokens);
+  if(!Number.isFinite(used)) {
+    const input=numeric(last?.inputTokens??last?.input_tokens??last?.promptTokens??last?.prompt_tokens);
+    const output=numeric(last?.outputTokens??last?.output_tokens??last?.completionTokens??last?.completion_tokens??0);
+    used=input+output;
+  }
+  if(!(capacity>0)||!Number.isFinite(used)||used<0)return null;
+  return {capacity,used,remaining:Math.max(0,capacity-used),percent:Math.min(100,Math.round(100*used/capacity))};
 }
 
 const counts = x => ['inputTokens', 'cachedInputTokens', 'outputTokens'].map(k => Math.max(0, Number(x?.[k]) || 0));

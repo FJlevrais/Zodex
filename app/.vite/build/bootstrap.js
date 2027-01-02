@@ -241,6 +241,13 @@
       var models = allModelIds(id);
       return { id: id, name: p.name || DEFAULT_PROVIDER.name, baseUrl: cleanUrl(p.baseUrl || DEFAULT_PROVIDER.baseUrl), model: p.model || models[0] || '', wireApi: p.wireApi === 'chat' ? 'chat' : 'responses', models: models };
     }
+    function chatProvider(id) {
+      if (id == null || id === '') return readProvider();
+      if (typeof id !== 'string' || !/^[a-z0-9_]{1,64}$/.test(id) || id === 'codex_vscode_copilot' || id === 'openai') throw Error('Invalid local provider');
+      var saved = profiles();
+      if (!Object.prototype.hasOwnProperty.call(saved, id)) throw Error('This chat\'s provider no longer exists. Choose a saved provider.');
+      return Object.assign({}, saved[id]);
+    }
     var DEFAULTS = {retry503:'on',
       baseUrl: 'https://xingchiapi.com/v1',
       apiKey: '',
@@ -589,18 +596,18 @@ const skyFinished=new Set();
         return value !== undefined && value !== null && value !== '' && isFinite(n) && n >= 0 ? n : fallback;
       }
       const recent = [], pending = new Map();
-      let lastModel = '';
-      function health() {
+      let lastModel = '', lastConnection = '';
+      function health(connection = lastConnection, selectedModel = lastModel) {
         const now = Date.now();
-        const samples = recent.filter(item => item.model === lastModel && now-item.time < 120000).slice(-5);
-        const live = [...pending.values()].filter(item => item.model === lastModel);
+        const samples = recent.filter(item => item.model === selectedModel && item.connection === connection && now-item.time < 120000).slice(-5);
+        const live = [...pending.values()].filter(item => item.model === selectedModel && item.connection === connection);
         const good = samples.filter(item => item.code === 200);
         const mean = good.length ? Math.round(good.reduce((sum,item)=>sum+item.ms,0)/good.length) : null;
         const waiting = live.some(item=>!item.reply);
         const slow = live.some(item=>!item.reply && now-item.start>8000) || mean>8000;
         const state = samples.length && samples.every(item=>item.code===503) ? 'red' :
           slow || good.length<samples.length ? 'yellow' : good.length ? 'green' : 'gray';
-        return {state, model:lastModel, mean, waiting, active:live.length, total:samples.length, good:good.length,
+        return {state, model:selectedModel, connection, mean, waiting, active:live.length, total:samples.length, good:good.length,
           retries:Math.max(0,...live.map(item=>item.retries)), slow};
       }
       const RETRY_429_MS = numberOption(opts.retry429Ms !== undefined ? opts.retry429Ms : env.ZODEX_RELAY_429_MS, 60000);
@@ -617,6 +624,43 @@ const skyFinished=new Set();
       let enabled = !!initiallyEnabled;
       const prefix = '/' + crypto.randomUUID();
       const waiting = new Set();
+      // Only opaque capability IDs leave this process. Each capability owns an
+      // immutable endpoint/key pair; global settings can never retarget it.
+      const providerRoutes = new Map(), providerIdentities = new Map(), threadRoutes = new Map(), turnRoutes = new Map();
+      function registerProvider(value) {
+        const provider = Object.freeze({...value,baseUrl:clean(value?.baseUrl)});
+        const url = new URL(provider.baseUrl);
+        if (!/^https?:$/.test(url.protocol) || url.username || url.password || url.search || url.hash || !/^[a-z0-9_]{1,64}$/.test(provider.id || '')) throw Error('Invalid local provider');
+        const identity = JSON.stringify([provider.id,provider.baseUrl,provider.wireApi,provider.apiKey || '',provider.userAgent || '']);
+        let connection = providerIdentities.get(identity);
+        if (!connection) {
+          connection = crypto.randomUUID();
+          providerIdentities.set(identity,connection);providerRoutes.set(connection,provider);
+        }
+        return {connection,runtimeUrl:runtimeUrl()+'/p/'+connection};
+      }
+      function bindThread(threadId, connection, reasoningEffort, model) {
+        if (typeof threadId !== 'string' || !threadId || threadId.length > 128 || /[\x00-\x1f]/.test(threadId) || !providerRoutes.has(connection)) throw Error('Invalid chat provider route');
+        if (reasoningEffort !== undefined && reasoningEffort !== null && !['none','minimal','low','medium','high','xhigh','max'].includes(reasoningEffort)) throw Error('Invalid chat reasoning effort');
+        if (model!==undefined && (typeof model!=='string' || !model || model.length>512 || /[\x00-\x1f]/.test(model))) throw Error('Invalid chat model');
+        threadRoutes.set(threadId,Object.freeze({connection,...reasoningEffort!==undefined?{reasoningEffort}:{},...model!==undefined?{model}:{}}));
+      }
+      function runtimeUrl() {
+        const port = server.address()?.port;
+        return port ? 'http://127.0.0.1:' + port + prefix : '';
+      }
+      function requestIdentity(headers) {
+        let metadata = {};
+        try {
+          const parsed=JSON.parse(headers['x-codex-turn-metadata'] || '{}');
+          if (parsed && typeof parsed==='object' && !Array.isArray(parsed)) metadata=parsed;
+        } catch {}
+        const identity=value=>typeof value==='string' && value.length>0 && value.length<=128 && !/[\x00-\x1f]/.test(value)?value:undefined;
+        return {
+          threadId:identity(metadata.thread_id) || identity(metadata.threadId) || identity(headers['conversation_id']) || identity(headers['conversation-id']) || identity(headers['session_id']) || identity(headers['session-id']) || identity(headers['thread-id']),
+          turnId:identity(metadata.turn_id) || identity(metadata.turnId) || identity(headers['x-codex-turn-id'])
+        };
+      }
 
       function retryableStatus(code) {
         return code === 408 || code === 425 || code === 429 || (code >= 500 && code !== 501 && code !== 505);
@@ -694,14 +738,95 @@ const skyFinished=new Set();
       }
       function nextBackoff(v) { return Math.min(MAX_BACKOFF_MS, Math.max(BACKOFF_MS, v * 2)); }
 
+      // The gateway enforces decoded bytes per image, not base64/JSON length.
+      // Prepare only this model's outgoing copy; never edit attachments on disk,
+      // fetch remote URLs, or rewrite text/function arguments containing images.
+      function prepareModelImages(body) {
+        let payload;
+        try { payload = JSON.parse(body); } catch (_) { return body; }
+        if (payload?.model !== 'gpt-6.3-astra') return body;
+        const limit = 1048576, replacements = new Map();
+        let changed = false;
+        function fit(url) {
+          if (typeof url !== 'string' || !/^data:image\//i.test(url)) return url;
+          const comma = url.indexOf(',');
+          if (comma < 0 || !/;base64$/i.test(url.slice(0, comma))) return url;
+          const encoded = url.slice(comma + 1);
+          if (Buffer.byteLength(encoded, 'base64') <= limit) return url;
+          if (replacements.has(url)) return replacements.get(url);
+          try {
+            // Validate before decoding: permissive base64 decoders can silently
+            // discard malformed data. Leave small/unsupported inputs to the API.
+            if (!/^[A-Za-z0-9+/]*={0,2}$/.test(encoded) || encoded.length % 4 === 1) throw Error();
+            const original = require('electron').nativeImage.createFromBuffer(Buffer.from(encoded, 'base64'));
+            const size = original.getSize();
+            if (original.isEmpty() || !size.width || !size.height) throw Error();
+            let image = original;
+            for (let step = 0; step < 16; step++) {
+              // Prefer a lossless copy (including transparency) when it fits.
+              const png = image.toPNG();
+              let output = png, mime = 'png';
+              if (!png.length || png.length > limit) {
+                output = null; mime = 'jpeg';
+                // Keep readable text/detail: try high quality first and reduce
+                // dimensions before resorting to very low JPEG quality.
+                for (const quality of [92, 85, 75, 65]) {
+                  const jpeg = image.toJPEG(quality);
+                  if (jpeg.length && jpeg.length <= limit) { output = jpeg; break; }
+                }
+              }
+              if (output?.length && output.length <= limit) {
+                const result = 'data:image/' + mime + ';base64,' + output.toString('base64');
+                replacements.set(url, result); changed = true; return result;
+              }
+              const current = image.getSize();
+              if (current.width === 1 && current.height === 1) break;
+              image = original.resize({width:Math.max(1, Math.floor(current.width * 0.75)),
+                height:Math.max(1, Math.floor(current.height * 0.75)), quality:'best'});
+            }
+          } catch (_) { /* Report no image contents, paths or decoder details. */ }
+          const error = Error('An image could not be compressed below this model\'s 1 MiB limit. Export it as a smaller PNG/JPEG and retry. Original attachments are unchanged; no upstream request was sent.');
+          error.code = 'zodex_image_preparation_failed'; throw error;
+        }
+        // Traverse only API content slots, including tool-result image parts.
+        // Never parse strings or inspect arbitrary metadata/tool arguments.
+        function content(parts) {
+          if (!Array.isArray(parts)) return;
+          for (const part of parts) {
+            if (!part || typeof part !== 'object') continue;
+            if (part.type === 'input_image' && typeof part.image_url === 'string') part.image_url = fit(part.image_url);
+            if (part.type === 'image_url' && typeof part.image_url?.url === 'string') part.image_url.url = fit(part.image_url.url);
+            if (part.type === 'image_url' && typeof part.image_url === 'string') part.image_url = fit(part.image_url);
+            content(part.content); content(part.output);
+          }
+        }
+        content(payload.input); content(payload.messages);
+        return changed ? Buffer.from(JSON.stringify(payload)) : body;
+      }
+
       const server = http.createServer(async function (request, response) {
-        const route = request.url && request.url.indexOf(prefix + '/') === 0 ? request.url.slice(prefix.length) : '';
+        let route = request.url && request.url.indexOf(prefix + '/') === 0 ? request.url.slice(prefix.length) : '';
         if (request.headers.origin || !request.url || request.url.indexOf(prefix + '/') !== 0 || !/^\/[a-z0-9_/-]+(?:\?.*)?$/i.test(route) || !['GET', 'POST'].includes(request.method)) {
           response.writeHead(404); response.end(); return;
         }
         // An in-flight request (including any retries) keeps its original provider.
-        const selectedProvider = opts.provider?.();
+        let connection = '';
+        if (route.startsWith('/p/')) {
+          const match = /^\/p\/([a-f0-9-]{36})(\/.*)$/.exec(route);
+          if (!match || !providerRoutes.has(match[1])) {response.writeHead(404);response.end();return;}
+          connection=match[1];route=match[2];
+        }
+        const {threadId,turnId}=requestIdentity(request.headers);
+        const turnKey=threadId && turnId ? JSON.stringify([threadId,turnId]) : '';
+        const binding=(turnKey && turnRoutes.get(turnKey)) || threadRoutes.get(threadId) || {connection};
+        connection=binding.connection;
+        if (turnKey && connection && !turnRoutes.has(turnKey)) {
+          turnRoutes.set(turnKey,binding);
+          if (turnRoutes.size>10000) turnRoutes.delete(turnRoutes.keys().next().value);
+        }
+        const selectedProvider = connection ? providerRoutes.get(connection) : opts.provider?.();
         const provider = selectedProvider ? { ...selectedProvider } : null;
+        connection=connection || JSON.stringify([provider?.id || '',provider?.baseUrl || currentEndpoint]);
         // Resolve both transport and credentials before reading the body. A
         // settings change or retry must never pair one provider's key with
         // another provider's endpoint. Providers without a URL are test/legacy
@@ -716,19 +841,64 @@ const skyFinished=new Set();
         let streamRequested = false, model = '', compact = false, decoded = false;
         if (streamingRoute) {
           try {
-            ({body,streamRequested,model,compact,decoded} = await compaction.prepare(body,routePath,request.headers));
-          } catch (error) { compaction.fail(response,error.message); return; }
+            const clearEffort=binding.reasoningEffort===null;
+            let routingDecoded=false;
+            const encoding=String(request.headers['content-encoding'] || 'identity').toLowerCase();
+            if (encoding!=='identity') {
+              const zlib=require('node:zlib'), decompress={gzip:zlib.gunzip,deflate:zlib.inflate,br:zlib.brotliDecompress,zstd:zlib.zstdDecompress}[encoding];
+              if (!decompress) throw Error('Unsupported request encoding');
+              body=await require('node:util').promisify(decompress)(body,{maxOutputLength:128*1024*1024});routingDecoded=true;
+            }
+            if (binding.model!==undefined) {
+              // A loaded CLI thread can ignore the model supplied on resume.
+              // Apply its successful-boundary selection before compaction or
+              // normal request preparation; fallback compaction stays local.
+              const payload=JSON.parse(body);
+              if (!payload || typeof payload!=='object' || Array.isArray(payload)) throw Error('Invalid request');
+              payload.model=binding.model;body=Buffer.from(JSON.stringify(payload));
+            }
+            ({body,streamRequested,model,compact,decoded} = await compaction.prepare(body,routePath,routingDecoded?{...request.headers,'content-encoding':'identity'}:request.headers));
+            decoded ||= routingDecoded;
+            if (clearEffort && !compact) {
+              // turn/start cannot clear the CLI's inherited session effort.
+              // Default means omit it on the wire, not send the previous value.
+              const payload=JSON.parse(body);
+              if (!payload || typeof payload!=='object' || Array.isArray(payload)) throw Error('Invalid request');
+              if (payload.reasoning && typeof payload.reasoning==='object') {
+                delete payload.reasoning.effort;
+                if (!Object.keys(payload.reasoning).length) delete payload.reasoning;
+              }
+              delete payload.reasoning_effort;delete payload.reasoningEffort;delete payload.effort;
+              body=Buffer.from(JSON.stringify(payload));
+            }
+            body=prepareModelImages(body);
+          } catch (error) {
+            if (error.code === 'zodex_image_preparation_failed') {
+              response.writeHead(400,{'content-type':'application/json'});response.end(JSON.stringify({error:{type:'invalid_request_error',code:error.code,message:error.message}}));
+            } else if ((binding.reasoningEffort===null || binding.model!==undefined) && !compact) {
+              response.writeHead(400,{'content-type':'application/json'});response.end(JSON.stringify({error:{type:'invalid_request_error',code:'zodex_routing_failed',message:'Could not apply this chat\'s provider and model settings. No upstream request was sent.'}}));
+            } else compaction.fail(response,error.message);
+            return;
+          }
         }
 
+        // Inherited rollout headers are untrusted provider configuration, not
+        // a source of credentials. Forward only known CLI/protocol metadata.
+        // In particular, arbitrary old x-provider-token-style headers must
+        // never cross an endpoint boundary under an unfamiliar name.
         const headers = {};
-        for (const key of Object.keys(request.headers)) headers[key] = request.headers[key];
-        for (const key of ['host', 'connection', 'transfer-encoding', 'proxy-authorization', 'upgrade', 'keep-alive', 'accept-encoding', 'content-length']) delete headers[key];
+        for (const key of ['accept','accept-language','content-type','content-encoding','user-agent',
+          'openai-beta','idempotency-key','x-client-request-id','x-request-id',
+          'originator','session_id','session-id','conversation_id','conversation-id','thread-id',
+          'x-codex-turn-id','x-codex-turn-metadata','x-codex-beta-features','x-codex-models-etag',
+          'x-codex-parent-thread-id','x-codex-parent-turn-id','x-openai-is-steering']) {
+          if (request.headers[key]!==undefined) headers[key]=request.headers[key];
+        }
         headers['accept-encoding'] = 'identity';
         if (decoded) delete headers['content-encoding'];
         if (provider) {
-          delete headers.authorization;
           if (provider.apiKey) headers.authorization = 'Bearer ' + provider.apiKey;
-          headers['user-agent'] = provider.userAgent;
+          headers['user-agent'] = provider.userAgent || 'Zodex';
         }
         if (request.method === 'POST' || body.length) headers['content-length'] = String(body.length);
 
@@ -747,8 +917,8 @@ const skyFinished=new Set();
         }
 
         if (streamingRoute) {
-          lastModel = model;
-          pending.set(response,{model,start:Date.now(),retries:0});
+          lastModel = model;lastConnection=connection;
+          pending.set(response,{model,connection,start:Date.now(),retries:0});
           response.once('close',()=>pending.delete(response));
         }
         function observe(code) {
@@ -757,13 +927,11 @@ const skyFinished=new Set();
           item.recorded = true;
           item.reply = code===200;
           const time = Date.now();
-          recent.push({model,code,time,ms:time-item.start});
+          recent.push({model,connection,code,time,ms:time-item.start});
           if (recent.length>50) recent.shift();
         }
         if (compact) {
           if (response.destroyed) return;
-          let metadata = {}; try { metadata = JSON.parse(request.headers['x-codex-turn-metadata']); } catch {}
-          const threadId = metadata.thread_id || metadata.threadId || request.headers['thread-id'] || request.headers['session-id'];
           const progress = opts.contextState?.begin(threadId,model,Number(request.headers['content-length'])||body.length,body.length);
           compaction.forward({endpoint,route,headers,body,response,options:opts,isEnabled:()=>enabled,observe,progress});
           return;
@@ -1151,10 +1319,7 @@ const skyFinished=new Set();
         },
         setEndpoint: setEndpoint,
         getEndpoint: function () { return currentEndpoint; },
-        runtimeUrl: function () {
-          const port = server.address()?.port;
-          return port ? 'http://127.0.0.1:' + port + prefix : '';
-        },
+        runtimeUrl, registerProvider, bindThread,
         busy: () => pending.size > 0,
         isEnabled: function () { return enabled; },
         args: function (providerId) {
@@ -1221,11 +1386,19 @@ if(u.pathname==='/sky'&&req.method==='POST'){sky.toggle();res.writeHead(204);res
           }
           if (u.pathname === '/relay-health' && req.method === 'GET') {
             res.writeHead(200,{'Content-Type':'application/json','Cache-Control':'no-store'});
-            res.end(JSON.stringify(zyloRelay?.health() || {state:'gray'})); return;
+            res.end(JSON.stringify(zyloRelay?.health(u.searchParams.get('connection') || undefined,u.searchParams.get('model') || undefined) || {state:'gray'})); return;
           }
           if (u.pathname === '/compaction-progress' && req.method === 'GET') {
             res.writeHead(200,{'Content-Type':'application/json','Cache-Control':'no-store'});
             res.end(JSON.stringify({jobs:contextState.snapshot()})); return;
+          }
+          if (u.pathname === '/context-usage' && req.method === 'POST') {
+            const query=JSON.parse(body||'{}');
+            require('./context-state.cjs').readUsage(dir,query.rolloutPath,query.threadId).then(tokenUsage=>{
+              if(res.destroyed)return;
+              res.writeHead(200,{'Content-Type':'application/json','Cache-Control':'no-store'});
+              res.end(JSON.stringify({tokenUsage}));
+            }).catch(()=>{if(!res.destroyed){res.writeHead(503);res.end()}});return;
           }
           if (u.pathname === '/compaction/cancel' && req.method === 'POST') {
             const id = JSON.parse(body || '{}').id;
@@ -1235,7 +1408,7 @@ if(u.pathname==='/sky'&&req.method==='POST'){sky.toggle();res.writeHead(204);res
           }
           if (u.pathname === '/model-availability' && req.method === 'GET') {
             const model = String(u.searchParams.get('model') || readSettings().model).slice(0,512);
-            contextState.availability(readProvider(),model,u.searchParams.get('refresh')==='1').then(result=>{
+            contextState.availability(chatProvider(u.searchParams.get('providerId')),model,u.searchParams.get('refresh')==='1').then(result=>{
               if(res.destroyed)return;
               res.writeHead(200,{'Content-Type':'application/json','Cache-Control':'no-store'});res.end(JSON.stringify(result));
             }).catch(()=>{if(!res.destroyed){res.writeHead(503);res.end()}}); return;
@@ -1252,11 +1425,17 @@ if(u.pathname==='/sky'&&req.method==='POST'){sky.toggle();res.writeHead(204);res
             return;
           }
           if (u.pathname === '/provider-runtime' && req.method === 'GET') {
-            const provider = readProvider(), runtimeUrl = zyloRelay?.runtimeUrl();
+            const provider = chatProvider(u.searchParams.get('providerId')), runtimeUrl = zyloRelay?.runtimeUrl();
             if (!runtimeUrl) {res.writeHead(503);res.end();return;}
+            const route = zyloRelay.registerProvider ? zyloRelay.registerProvider(provider) : {runtimeUrl,connection:provider.id};
             res.writeHead(200,{'Content-Type':'application/json','Cache-Control':'no-store'});
-            const connection=require('node:crypto').createHash('sha256').update(JSON.stringify([provider.id,provider.baseUrl,provider.wireApi])).digest('hex');
-            res.end(JSON.stringify({id:provider.id,name:provider.name,model:readSettings().model,wireApi:provider.wireApi,runtimeUrl,connection}));return;
+            res.end(JSON.stringify({id:provider.id,name:provider.name,model:provider.model || (provider.id===readProvider().id ? readSettings().model : allModelIds(provider.id)[0]) || '',models:allModelIds(provider.id),wireApi:provider.wireApi,...route}));return;
+          }
+          if (u.pathname === '/provider-runtime/bind' && req.method === 'POST') {
+            const binding=JSON.parse(body || '{}');
+            if (!zyloRelay?.bindThread) throw Error('The local provider relay is unavailable.');
+            zyloRelay.bindThread(binding.threadId,binding.connection,binding.reasoningEffort,binding.model);
+            res.writeHead(200,{'Content-Type':'application/json','Cache-Control':'no-store'});res.end('{"ok":true}');return;
           }
           if (u.pathname === '/discord' && req.method === 'GET') {
             res.writeHead(200, { 'content-type': 'application/json' });

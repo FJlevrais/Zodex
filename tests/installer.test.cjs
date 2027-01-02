@@ -50,12 +50,22 @@ class InstallerHarness {
         return p;
     }
     static int Main(string[] args) {
+        if (args[0] != "direct") SetupEngine.InitializePathHandling();
         if (args[0] == "hold") { Console.WriteLine("READY"); Console.In.ReadLine(); return 0; }
         string mode = args[0], target = args[2];
         Process child = null;
         FileStream locked = null;
         try {
+            if (mode == "launch-check") {
+                ProcessStartInfo psi = SetupEngine.ApplicationStartInfo(target);
+                psi.Arguments = "hold"; psi.CreateNoWindow = true;
+                psi.RedirectStandardInput = true; psi.RedirectStandardOutput = true;
+                child = Process.Start(psi);
+                if (child.StandardOutput.ReadLine() != "READY") throw new Exception("Installed application failed to start");
+                return 0;
+            }
             if (mode == "active") child = Start(Path.Combine(target, "Codex.exe"));
+            if (mode == "active-extended") child = Start(@"\\\\?\\" + Path.Combine(target, "Codex.exe"));
             if (mode == "active-zodex") child = Start(Path.Combine(target, "Zodex.exe"));
             if (mode == "active-helper") child = Start(Path.Combine(target, "resources", "openai-cli", "bin", "codex.exe"));
             if (mode == "outside") child = Start(Path.Combine(Path.GetDirectoryName(target), "outside", "Codex.exe"));
@@ -105,11 +115,22 @@ test('native installer stages, rejects active targets and rolls back file public
     ['resources/openai-cli/bin/codex.exe', 'new-cli'], ['resources/jailbreaks/ojb/GPT6LUNASOFT.txt', 'new-bundled-text'],
     ['empty/', '']
   ];
+  // Nested dependency paths fit in the ZIP but exceed MAX_PATH after setup
+  // adds its same-volume staging and backup directories (even at the default location).
+  const longName = 'resources/' + ('dependency-'.repeat(5) + '/').repeat(4) + 'module.js';
+  const longEntries = [...entries, [longName, 'new-long-path-file']];
   const fixtures = {
     good:zip(entries), corrupt:Buffer.from('not a ZIP'), missing:zip([entries[1]]),
     extraction:zip([entries[1], ['../../outside.txt', 'must-not-write']]),
     truncated:zip([entries[1], ['resources/app.asar', 'short', 20]]),
-    duplicate:zip([...entries, ['CODEX.exe', 'duplicate']])
+    duplicate:zip([...entries, ['CODEX.exe', 'duplicate']]),
+    long:zip(longEntries),
+    'long-first':zip([[longName, 'new-long-path-file'], ...entries]),
+    'long-traversal':zip([entries[1], ['resources/' + 'nested/'.repeat(45) + '../'.repeat(48) + 'outside.txt', 'must-not-write']]),
+    'trailing-space':zip([...entries, ['resources/profile /note.txt', 'must-not-write']]),
+    'reserved-device':zip([...entries, ['resources/NUL.txt', 'must-not-write']]),
+    canonical:zip([...entries, ['resources/./extra.txt', 'dot'], ['nested/../root.txt', 'parent'],
+      ['resources./normalized.txt', 'trailing-dot'], ['empty/./nested/', '']])
   };
   const source = path.join(root, 'Harness.cs'), exe = path.join(root, 'Harness.exe');
   fs.writeFileSync(source, harness);
@@ -145,7 +166,7 @@ test('native installer stages, rejects active targets and rolls back file public
   }
   const work = dir => fs.readdirSync(dir).filter(name => name.startsWith('.zodex-setup-'));
 
-  for (const name of ['corrupt', 'missing', 'extraction', 'truncated', 'duplicate']) await t.test(name + ' payload preserves every old file', () => {
+  for (const name of ['corrupt', 'missing', 'extraction', 'truncated', 'duplicate', 'long-traversal', 'trailing-space', 'reserved-device']) await t.test(name + ' payload preserves every old file', () => {
     const {dir, target} = fixture(name), before = snapshot(target);
     const result = run('normal', name, target);
     assert.equal(result.status, 1, result.stderr);
@@ -153,7 +174,7 @@ test('native installer stages, rejects active targets and rolls back file public
     assert.deepEqual(snapshot(target), before); assert.deepEqual(work(dir), [], result.stdout);
     assert.equal(fs.existsSync(path.join(dir, 'outside.txt')), false);
   });
-  for (const mode of ['active', 'active-zodex', 'active-helper', 'late-active']) await t.test(mode + ' is refused without terminating the process', () => {
+  for (const mode of ['active', 'active-extended', 'active-zodex', 'active-helper', 'late-active']) await t.test(mode + ' is refused without terminating the process', () => {
     const {dir, target} = fixture(mode);
     fs.copyFileSync(exe, path.join(target, mode === 'active-helper' ? 'resources/openai-cli/bin/codex.exe' : mode === 'active-zodex' ? 'Zodex.exe' : 'Codex.exe'));
     const before = snapshot(target), result = run(mode, 'good', target);
@@ -182,6 +203,27 @@ test('native installer stages, rejects active targets and rolls back file public
     assert.deepEqual(snapshot(target), before); assert.deepEqual(snapshot(external), outside); assert.deepEqual(work(dir), []);
     fs.unlinkSync(link);
   });
+  await t.test('junctions inside long paths cannot redirect writes outside the installation', () => {
+    const {dir, target} = fixture('long-junction'), external = path.join(dir, 'external');
+    write(external, 'untouched.txt', 'outside user file');
+    const link = path.dirname(path.join(target, longName));
+    fs.mkdirSync(path.dirname(link), {recursive:true}); fs.symlinkSync(external, link, 'junction');
+    assert(link.length > 260);
+    const before = snapshot(target), outside = snapshot(external), result = run('normal', 'long', target);
+    assert.equal(result.status, 1, result.stderr); assert.match(result.stderr, /symbolic link or junction/);
+    assert.deepEqual(snapshot(target), before); assert.deepEqual(snapshot(external), outside); assert.deepEqual(work(dir), []);
+    fs.unlinkSync(link);
+  });
+  await t.test('device namespaces and reserved destinations are rejected before filesystem changes', () => {
+    const {dir, target} = fixture('device-target'), before = snapshot(target);
+    for (const unsafe of ['\\\\?\\' + target, '//?/' + target.replaceAll('\\', '/'), '\\\\.\\' + target,
+      '\\??\\' + target, '\\\\?\\GLOBALROOT\\Device\\HarddiskVolume1\\Zodex', path.join(target, 'NUL')]) {
+      const result = run('normal', 'good', unsafe);
+      assert.equal(result.status, 1, unsafe + ': ' + result.stderr);
+      assert.match(result.stderr, /device path|reserved Windows device/);
+    }
+    assert.deepEqual(snapshot(target), before); assert.deepEqual(work(dir), []);
+  });
   await t.test('normal success updates payload paths and preserves unrelated files and processes', () => {
     const {dir, target} = fixture('success');
     write(dir, 'outside/Codex.exe', fs.readFileSync(exe));
@@ -196,6 +238,64 @@ test('native installer stages, rejects active targets and rolls back file public
     const target = path.join(dir, 'missing-parent', 'installed'), result = run('normal', 'good', target);
     assert.equal(result.status, 0, result.stderr);
     assert.equal(fs.readFileSync(path.join(target, 'Codex.exe'), 'utf8'), 'new-codex'); assert.deepEqual(work(dir), []);
+    fs.copyFileSync(exe, path.join(target, 'Codex.exe'));
+    const launched = run('launch-check', 'good', target);
+    assert.equal(launched.status, 0, launched.stderr);
+    assert.match(launched.stderr, /child remained running/);
+  });
+  await t.test('canonical ZIP paths are reused for publication and backups', () => {
+    const {dir, target} = fixture('canonical');
+    write(target, 'resources/extra.txt', 'old-dot');
+    const result = run('normal', 'canonical', target);
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(fs.readFileSync(path.join(target, 'resources/extra.txt'), 'utf8'), 'dot');
+    assert.equal(fs.readFileSync(path.join(target, 'root.txt'), 'utf8'), 'parent');
+    assert.equal(fs.readFileSync(path.join(target, 'resources/normalized.txt'), 'utf8'), 'trailing-dot');
+    assert.ok(fs.statSync(path.join(target, 'empty/nested')).isDirectory());
+    assert.deepEqual(work(dir), []);
+  });
+  await t.test('long dependency paths extract, publish and clean staging on a fresh install', () => {
+    const dir = path.join(root, 'long-fresh'); fs.mkdirSync(dir);
+    const target = path.join(dir, 'installed'), result = run('direct', 'long', target);
+    assert.equal(result.status, 0, result.stderr);
+    for (const [name, text] of longEntries.filter(([name]) => !name.endsWith('/'))) {
+      assert.equal(fs.readFileSync(path.join(target, name), 'utf8'), text);
+    }
+    assert.deepEqual(work(dir), [], result.stdout);
+  });
+  await t.test('long dependency paths update through backups without removing user files', () => {
+    const {dir, target} = fixture('long-update');
+    write(target, longName, 'old-long-path-file');
+    const result = run('normal', 'long', target);
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(fs.readFileSync(path.join(target, longName), 'utf8'), 'new-long-path-file');
+    assert.equal(fs.readFileSync(path.join(target, 'resources/user-notes.txt'), 'utf8'), 'unknown user file');
+    assert.deepEqual(work(dir), [], result.stdout);
+  });
+  await t.test('a later locked file rolls back an already-published long dependency path', () => {
+    const {dir, target} = fixture('long-rollback');
+    write(target, longName, 'old-long-path-file');
+    const before = snapshot(target), result = run('locked-target', 'long-first', target);
+    assert.equal(result.status, 1, result.stderr);
+    assert.match(result.stderr, /previous files preserved\/restored/);
+    assert.deepEqual(snapshot(target), before);
+    assert.deepEqual(work(dir), [], result.stdout);
+  });
+  await t.test('the chosen installation directory may itself exceed MAX_PATH', () => {
+    const dir = path.join(root, 'long-target'); fs.mkdirSync(dir);
+    const target = path.join(dir, ...Array(5).fill('install-location-'.repeat(3)), 'installed');
+    assert(target.length > 260);
+    const result = run('normal', 'good', target);
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(fs.readFileSync(path.join(target, 'resources/app.asar'), 'utf8'), 'new-app');
+    assert.deepEqual(work(dir), [], result.stdout);
+    fs.copyFileSync(exe, path.join(target, 'Codex.exe'));
+    const launched = run('launch-check', 'good', target);
+    if (launched.status === 0) assert.match(launched.stderr, /child remained running/);
+    else {
+      assert.equal(launched.status, 1, launched.stderr);
+      assert.match(launched.stderr, /Automatic launch is unavailable for this installation path/);
+    }
   });
   await t.test('a blocked rollback keeps the old file in its reported recovery directory', () => {
     const {dir, target} = fixture('blocked-rollback'), oldExe = fs.readFileSync(path.join(target, 'Codex.exe'));

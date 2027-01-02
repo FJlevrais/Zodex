@@ -77,6 +77,39 @@ function button(label, action, cls) {
   };
   return b;
 }
+const chatMenu=node('div');chatMenu.id='zx-chat-context-menu';chatMenu.setAttribute('role','menu');chatMenu.hidden=true;
+const deleteChatButton=node('button');deleteChatButton.type='button';deleteChatButton.setAttribute('role','menuitem');deleteChatButton.setAttribute('aria-label','Delete chat');
+deleteChatButton.innerHTML='<svg aria-hidden="true" viewBox="0 0 16 16" width="15" height="15" fill="none"><path d="M2.5 4h11M6 4V2.5h4V4m2.5 0-.6 9.5H4.1L3.5 4m3 2.2v4.8m3-4.8v4.8" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg><span>Delete</span>';
+chatMenu.append(deleteChatButton);
+let selectedDeleteChatId='';
+function closeChatMenu(){chatMenu.hidden=true;selectedDeleteChatId=''}
+document.addEventListener('contextmenu',event=>{
+  const anchor=event.target instanceof Element?event.target.closest('a[href]'):null;
+  const match=anchor?.getAttribute('href')?.match(/^\/local\/([^/?#]+)/);
+  if(!match)return;
+  let id;try{id=decodeURIComponent(match[1])}catch{return}
+  if(!id||!manager)return;
+  event.preventDefault();selectedDeleteChatId=id;
+  if(!chatMenu.isConnected)document.body.append(chatMenu);
+  chatMenu.hidden=false;
+  const x=Math.max(8,Math.min(event.clientX,window.innerWidth-176));
+  const y=Math.max(8,Math.min(event.clientY,window.innerHeight-52));
+  chatMenu.style.left=x+'px';chatMenu.style.top=y+'px';
+});
+deleteChatButton.addEventListener('click',async()=>{
+  const id=selectedDeleteChatId;closeChatMenu();if(!id||!manager)return;
+  const title=manager.getConversation(id)?.title||'this chat';
+  if(!window.confirm(`Delete “${title}”? This permanently removes the chat.`))return;
+  try{
+    await manager.sendRequest('thread/delete',{threadId:id});
+    try{
+      const key='zodex.chatModels.v1',saved=JSON.parse(localStorage.getItem(key)||'{}');
+      delete saved[JSON.stringify(['local',id])];localStorage.setItem(key,JSON.stringify(saved));
+    }catch{}
+  }catch(error){window.__zyToast?.('Could not delete chat: '+(error?.message||'Request failed'),true)}
+});
+document.addEventListener('pointerdown',event=>{if(!chatMenu.hidden&&!chatMenu.contains(event.target))closeChatMenu()},true);
+document.addEventListener('keydown',event=>{if(event.key==='Escape')closeChatMenu()});
 function block(title, details, ...actions) {
   const box = node('article'), text = node('div');
   text.append(node('strong', title), node('small', details));
@@ -420,11 +453,20 @@ function tick() {
   if (row && row.previousElementSibling !== launcher) row.before(launcher);
   if(row&&launcher.previousElementSibling!==mobileSection){launcher.before(mobileSection);refreshMobileChats()}
   const trigger = Array.from(document.querySelectorAll('button[data-codex-intelligence-trigger]')).find(b => b.getClientRects().length);
-  if (trigger && trigger.nextElementSibling !== meter) trigger.after(meter);
+  if (trigger) {
+    trigger.parentElement.setAttribute('data-zx-model-controls', '');
+    if (trigger.previousElementSibling !== meter) trigger.before(meter);
+  }
+  const approval = Array.from(document.querySelectorAll('button')).find(b => {
+    if (!b.getClientRects().length) return false;
+    const label = b.textContent.trim().replace(/\s+/g, ' ');
+    return label === 'Manual approve' || label === 'Auto approve' || label === 'Full Access' || label === 'Custom';
+  });
+  if (approval && !approval.hasAttribute('data-zx-approval-control')) approval.setAttribute('data-zx-approval-control', '');
   if (!trigger) meter.remove();
   const info = context(chat()?.latestTokenUsageInfo);
   const text = info ? `${info.percent}%` : '—';
-  const title = info ? `${number(info.remaining)} tokens left · ${number(info.used)} / ${number(info.capacity)} used` : 'Context not reported yet · Open Usage';
+  const title = info ? `${number(info.remaining)} tokens left · ${number(info.used)} / ${number(info.capacity)} used` : 'Context usage not reported by this provider yet · Open Usage';
   if (meter.title !== title) {
     meter.textContent = text;
     meter.style.setProperty('--fill', (info?.percent || 0) + '%');
@@ -445,7 +487,14 @@ if (window === window.top && !document.documentElement.matches('.compact-window'
       }
     }
   }
-  setInterval(refreshWorkspace,1000);refreshWorkspace();
-  setInterval(refreshMobileChats,3000);
+  let workspaceTimer,mobileTimer;
+  function refreshIntervals(){
+    clearInterval(workspaceTimer);clearInterval(mobileTimer);
+    const low=document.documentElement.dataset.zxPerformance==='low';
+    workspaceTimer=setInterval(refreshWorkspace,low?3500:1000);
+    mobileTimer=setInterval(refreshMobileChats,low?9000:3000);
+  }
+  refreshIntervals();refreshWorkspace();
+  window.addEventListener('zodex-performance-mode',refreshIntervals);
   document.addEventListener('visibilitychange',refreshMobileChats);
 }

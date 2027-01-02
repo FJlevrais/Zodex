@@ -9,7 +9,7 @@ import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
 BASE = 'Zodex-Desktop-v2.0.0-win64/'
-OUTPUT = 'Zodex-Desktop-v2.3.3-win64'
+OUTPUT = 'Zodex-Desktop-v2.3.4-win64'
 EXPECTED = '79fba0c20121773b9b876f38bdd621ef1210d701849087bd36fed5950fd35f8f'
 SKY = '''actions.py audio.js bindings.cjs brain.cjs center.svg chat.cjs cursor.svg flower.svg
 index.html main.cjs OpenSky-LICENSE plan.cjs pointer.html preload.cjs speech.cjs speech.py
@@ -17,8 +17,8 @@ uia.py vision.cjs voice.js'''.split()
 EMBEDDED = {'.vite/build/skydive.cjs': ROOT/'sky/main.cjs', '.vite/build/brain.cjs': ROOT/'sky/brain.cjs'}
 EMBEDDED['webview/assets/zodex-icon.png'] = ROOT/'installer/appicon.png'
 MODULES = list(EMBEDDED) + ['webview/index.html'] + ['.vite/build/' + name for name in
-    'bootstrap.js compaction.cjs context-state.cjs main-CMg-5md_.js src-DBVh5FZA.js preload.js workspace.cjs mobile.cjs'.split()] + ['webview/assets/' + name for name in
-    '''commands.js composer-CQBq_Awk.js dropdown-Cq1gji_m.js flower.svg local-remote-selection-DRnEOc8g.js
+    'bootstrap.js worker.js compaction.cjs context-state.cjs main-CMg-5md_.js src-DBVh5FZA.js preload.js workspace.cjs mobile.cjs'.split()] + ['webview/assets/' + name for name in
+    '''startup-guard.js diff-unified-DfJ2JT4f.js review-file-source-tab-BJ1NaCpq.js image-preview-dialog-CiGsa_Nf.js user-message-attachments-D3uG7ZJU.js thinking-shimmer-KTwIS_Hb.js local-conversation-turn-C0miEnOK.js commands.js composer-CQBq_Awk.js dropdown-Cq1gji_m.js flower.svg local-remote-selection-DRnEOc8g.js
     model-and-reasoning-dropdown-Dck20oeZ.js model-list-filter-BOpqDcyc.js picker.css picker.js
     thread-app-shell-chrome-Cuq8EJLE.js thread-context-inputs-B6tQCr7t.js
     zylo-settings.js zodex-release.js metrics.mjs workspace.mjs workspace.css context-policy.mjs context-controls.mjs provider-routing.mjs provider-menu.mjs thread-startup.mjs qrcode.mjs use-permissions-mode-H7h2gKaw.js
@@ -41,6 +41,11 @@ def prepare_module(name, data):
     # The CLI defaults to the rollout's original provider on resume. Route local
     # starts/resumes/forks explicitly; leave remote hosts and other RPCs alone.
     if name == 'webview/assets/thread-context-inputs-B6tQCr7t.js':
+        if b'`thread/start`,e,void 0,{prewarm:true}' in data:
+            binding = b'import {prepareProviderRequest as zxProviderRequest,finishProviderRequest as zxProviderResult} from "./provider-routing.mjs";\n'
+            if binding not in data:
+                raise ValueError('Missing provider routing binding')
+            return data
         changes = [
             (b'async sendRequest(e,t,n){if(this.dispatchMessage==null)',
              b'async sendRequest(e,t,n){t=await zxProviderRequest(this.hostId,e,t,id=>this.sendRequest(`thread/read`,{threadId:id,includeTurns:false}));if(this.dispatchMessage==null)'),
@@ -209,7 +214,7 @@ def build(path, archive=None):
                 elif name == 'resources/default_app/icon.png':
                     data = (ROOT/'installer/appicon.png').read_bytes()
                 elif name == 'README.txt':
-                    data = data.replace(b'2.0.0',b'2.3.3').replace(b'Zylo API',b'Zylo Settings')
+                    data = data.replace(b'2.0.0',b'2.3.4').replace(b'Zylo API',b'Zylo Settings')
                 out.writestr(OUTPUT+'/'+name, data)
             for file in sorted((resources/'openai-cli').rglob('*')):
                 if file.is_file():

@@ -5,13 +5,13 @@
 <h1 align="center">Zodex</h1>
 
 <p align="center">
-  <a href="https://github.com/FJlevrais/Zodex/releases/download/v2.3.3/Zodex-Setup-v2.3.3-win64.exe"><img alt="Download Windows x64 installer 2.3.3" src="https://img.shields.io/badge/Windows_x64-Install_2.3.3-5565dd?style=for-the-badge"></a>
+  <a href="https://github.com/FJlevrais/Zodex/releases/download/v2.3.4/Zodex-Setup-v2.3.4-win64.exe"><img alt="Download Windows x64 installer 2.3.4" src="https://img.shields.io/badge/Windows_x64-Install_2.3.4-5565dd?style=for-the-badge"></a>
   <a href="https://github.com/FJlevrais/Zodex/releases/download/android-16-rc/Zodex-Android-16.apk"><img alt="Download Android 9+ signed APK 1.12.2 RC" src="https://img.shields.io/badge/Android_9%2B-1.12.2_RC-167968?style=for-the-badge"></a>
 </p>
 
 <p align="center">
-  <a href="https://github.com/FJlevrais/Zodex/releases/download/v2.3.3/Zodex-Desktop-v2.3.3-win64.zip">Manual ZIP</a> ·
-  <a href="https://github.com/FJlevrais/Zodex/releases/download/v2.3.3/SHA256SUMS.txt">SHA-256 checksums</a> ·
+  <a href="https://github.com/FJlevrais/Zodex/releases/download/v2.3.4/Zodex-Desktop-v2.3.4-win64.zip">Manual ZIP</a> ·
+  <a href="https://github.com/FJlevrais/Zodex/releases/download/v2.3.4/SHA256SUMS.txt">SHA-256 checksums</a> ·
   <a href="#quick-start">Quick start</a> ·
   <a href="#fork-changelog">Fork changelog</a> ·
   <a href="docs/VERIFY.md">Build from source</a>
@@ -45,7 +45,7 @@ Open **Workspace → Agents** to see parent chats, elapsed time, and reported to
 
 ## Quick start
 
-1. **Install on Windows x64.** Run the [installer](https://github.com/FJlevrais/Zodex/releases/download/v2.3.3/Zodex-Setup-v2.3.3-win64.exe) or extract the [ZIP](https://github.com/FJlevrais/Zodex/releases/download/v2.3.3/Zodex-Desktop-v2.3.3-win64.zip) into a fresh folder and launch `Codex.exe`. The installer is unsigned. [Verify your download](docs/VERIFY.md).
+1. **Install on Windows x64.** Run the [installer](https://github.com/FJlevrais/Zodex/releases/download/v2.3.4/Zodex-Setup-v2.3.4-win64.exe) or extract the [ZIP](https://github.com/FJlevrais/Zodex/releases/download/v2.3.4/Zodex-Desktop-v2.3.4-win64.zip) into a fresh folder and launch `Codex.exe`. The installer is unsigned. [Verify your download](docs/VERIFY.md).
 2. **Connect a provider.** In **Settings → Zylo Settings**, enter your OpenAI-compatible base URL and API key, choose a model, and save. You can start working on Windows here.
 3. **Pair Android (optional).** Install the [signed Android 1.12.2 RC](https://github.com/FJlevrais/Zodex/releases/download/android-16-rc/Zodex-Android-16.apk) on Android 9+. On Windows, open **Workspace → Sync**, choose a connection, then select **Create & share → Pair Android**. Scan the single-use code within two minutes.
 4. **Start a build.** Select **Enable PC builds** beside your phone and keep Zodex open on the PC. Try asking: *Build a landing page for a stargazing club and show me the project preview.*
@@ -55,7 +55,7 @@ Open **Workspace → Agents** to see parent chats, elapsed time, and reported to
 <details>
 <summary><strong>Upgrade or roll back Windows</strong></summary>
 
-From **2.2.1 or earlier**, close Zodex and use the full installer or a fresh ZIP extraction. The 2.3.3 build includes OpenAI CLI 0.180.0 and matching external helpers. Your profile lives outside the installation in `~/.zodex` and `%APPDATA%\Zodex`.
+From **2.2.1 or earlier**, close Zodex and use the full installer or a fresh ZIP extraction. The 2.3.4 build includes OpenAI CLI 0.180.0 and matching external helpers. Your profile lives outside the installation in `~/.zodex` and `%APPDATA%\Zodex`.
 
 For compatible releases, choose **Update** beside your profile. Zodex checks the fork’s stable release, verifies the application archive against GitHub’s SHA-256 digest, and restarts. To undo an app-only update, close Zodex and replace `resources/app.asar` with `resources/app.asar.previous`.
 
@@ -72,7 +72,8 @@ Save editor buffers first. File snapshots require a Git repository root with a c
 
 | Release | Changes in FJlevrais/Zodex |
 | --- | --- |
-| [Windows 2.3.3](https://github.com/FJlevrais/Zodex/releases/tag/v2.3.3) | [Provider switching in the composer](docs/PROVIDERS.md), corrected custom-provider routing for existing chats, restored approval controls, and [safer compaction with progress, cancellation, optional early checkpoints and model warnings](docs/COMPACTION.md). Setup and update safeguards protect active work. |
+| [Windows 2.3.4](https://github.com/FJlevrais/Zodex/releases/tag/v2.3.4) | Approval controls beside +, context circle left of the model picker, actual model names, broader context-usage support, validated full-file recovery, smoother launch animation and installer long-path fixes. [Changelog](CHANGELOG.md) |
+| [Windows 2.3.3](https://github.com/FJlevrais/Zodex/releases/tag/v2.3.3) | Provider switching in the composer, corrected custom-provider routing, restored approval controls, and safer compaction with progress and cancellation. |
 | [Windows 2.3.2](https://github.com/FJlevrais/Zodex/releases/tag/v2.3.2) | New Zodex logo for windows, the installer, executable, shortcuts and tray. Use the full installer to update all icons. |
 | [Android 1.12.2 RC](https://github.com/FJlevrais/Zodex/releases/tag/android-16-rc) | Updated the launcher icon to match Windows. |
 | [Windows 2.3.1](https://github.com/FJlevrais/Zodex/releases/tag/v2.3.1) | Fixed a main-process error when Windows taskbar overlays are unavailable during a task or on shutdown. |

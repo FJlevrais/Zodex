@@ -1,5 +1,5 @@
 (() => {
-  const version = '2.3.3';
+  const version = '2.3.4';
   const key = 'zodex.release.dismissed';
   function showNotes(manual=false) {
     if (window.top !== window || document.documentElement.matches('.compact-window') || document.querySelector('#zodex-release')) return;
@@ -43,7 +43,7 @@
       </style>
       <small>Zodex &middot; <select aria-label="Release version" style="padding:6px;border-radius:8px;background:var(--color-token-bg-primary,Canvas);color:inherit"><option>${version}</option><option>2.3.2</option><option>2.3.1</option><option>2.3.0</option><option>2.2.1</option><option>2.2.0</option><option>2.1.3</option><option>2.1.2</option><option>2.1.1</option><option>2.1.0</option><option>2.0.0</option></select></small>
       <h2 id="release-title">What's new</h2>
-      <section><p><b>Providers.</b> Switch saved connections in the composer. Existing chats use the selected connection, with restored approval controls.</p>
+      <section><p><b>Composer.</b> Approval controls sit beside +. The context ring stays left of the model picker, which shows the selected model name.</p><p><b>Context and files.</b> More token-usage formats are supported, incomplete usage can be restored, and full-file views recover safely when Git objects are unavailable.</p><p><b>Startup.</b> A smoother logo orbit and short workspace fade respect reduced-motion preferences.</p><p><b>Windows setup.</b> Preserves the corrected long-path handling.</p></section><section hidden><p><b>Providers.</b> Switch saved connections in the composer. Existing chats use the selected connection, with restored approval controls.</p>
       <p><b>Context.</b> Follow compaction progress, cancel safely and enable optional early checkpoints. Model warnings check the selected provider without changing your chat model.</p></section>
       <section hidden><p><b>New Zodex icon.</b> The new logo appears on Windows and Android. Use the full Windows installer to refresh the executable, tray and shortcuts.</p></section>
       <section hidden><p><b>Windows taskbar.</b> Fixed a crash when a task finishes or a window closes without taskbar overlay support.</p></section>

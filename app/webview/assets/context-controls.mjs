@@ -1,3 +1,4 @@
+import {context as normalizedContext} from './metrics.mjs';
 import {preferences,createCheckpointer,availabilityMessage} from './context-policy.mjs';
 
 const API='http://127.0.0.1:47831',PREFS='zodex.context.v1',ATTEMPTS='zodex.checkpointAttempts.v1';
@@ -55,6 +56,28 @@ const stages={preparing:'Preparing checkpoint', 'checking-model':'Checking compa
   summarizing:'Receiving summary',retrying:'Retrying compaction',completed:'Summary received · saving checkpoint',failed:'Compaction failed · original context kept',cancelled:'Compaction cancelled · original context kept'};
 let host,progressBox,warningBox,noticeBox,manager,unsubscribe,checkpointer,tickTimer,polling=false,lastPoll=0,notice;
 let jobs=[];
+let usagePending=false;
+const usageChecks=new Map();
+async function restoreContextUsage() {
+  const current=manager,id=activeId(),chat=current?.getConversation(id);
+  if(!chat?.rolloutPath||normalizedContext(chat.latestTokenUsageInfo)||usagePending||Date.now()-(usageChecks.get(id)||0)<10000)return;
+  const rolloutPath=chat.rolloutPath;
+  usagePending=true;usageChecks.set(id,Date.now());
+  if(usageChecks.size>100)usageChecks.delete(usageChecks.keys().next().value);
+  try {
+    const reply=await fetch(API+'/context-usage',{method:'POST',headers:{'content-type':'application/json'},
+      body:JSON.stringify({threadId:id,rolloutPath}),signal:AbortSignal.timeout(5000)});
+    if(!reply.ok)return;
+    const {tokenUsage}=await reply.json();
+    const usage=normalizedContext(tokenUsage);
+    if(manager!==current||!usage)return;
+    const {used,capacity}=usage;
+    // Do not race a live token notification, replace another chat's state, or
+    // emit an accounting event that would charge old usage to today's ledger.
+    const normalized={...tokenUsage,modelContextWindow:capacity,last:{...tokenUsage.last,totalTokens:used}};
+    current.updateConversationState(id,value=>{if(!normalizedContext(value.latestTokenUsageInfo)&&value.rolloutPath===rolloutPath)value.latestTokenUsageInfo=normalized});
+  }catch{}finally{usagePending=false}
+}
 const confirmed=new Map(),pending=new Map(),scheduled=new Map(),dismissed=new Set();
 function setNotice(text) {notice={text,until:Date.now()+30000};render()}
 function mount() {
@@ -69,9 +92,9 @@ function mount() {
     #zx-context-controls progress{width:100%;height:5px;margin-top:8px;accent-color:var(--accent,#78aaff)}
     #zx-context-controls [data-warning]{border-color:#c59738}.zx-context-settings label{display:flex;align-items:center;gap:8px}.zx-context-settings small{line-height:1.5}
   `);
-  progressBox=node('section');warningBox=node('section');noticeBox=node('section');
-  warningBox.dataset.warning='';for(const box of [progressBox,warningBox,noticeBox])box.hidden=true;
-  host.append(style,progressBox,warningBox,noticeBox);document.body.append(host);
+  progressBox=node('section');warningBox=node('section');noticeBox=node('section');speedBox=node('section');speedBox.setAttribute('aria-live','polite');
+  warningBox.dataset.warning='';for(const box of [progressBox,warningBox,noticeBox,speedBox])box.hidden=true;
+  host.append(style,progressBox,warningBox,noticeBox,speedBox);document.body.append(host);
 }
 async function cancelJob(job,b) {
   b.disabled=true;
@@ -80,7 +103,15 @@ async function cancelJob(job,b) {
     if(!reply.ok&&reply.status!==409)throw Error();lastPoll=0;
   }catch{setNotice('Could not cancel compaction. Use Stop in the chat to interrupt it.');b.disabled=false}
 }
-let progressSignature='',warningSignature='',noticeSignature='',progressDetails;
+let progressSignature='',warningSignature='',noticeSignature='',progressDetails,speedBox;
+const turnStartedAt=new Map(),outputSpeed=new Map();
+function outputTokens(info) {
+  const last=info?.last||info?.last_token_usage||info;
+  for(const key of ['output_tokens','outputTokens','completion_tokens','completionTokens'])
+    if(Number.isFinite(last?.[key])&&last[key]>=0)return last[key];
+  const total=last?.total_tokens??last?.totalTokens,input=last?.input_tokens??last?.inputTokens;
+  return Number.isFinite(total)&&Number.isFinite(input)&&total>=input?total-input:null;
+}
 function render() {
   if(!host?.isConnected)return;
   const id=activeId(),now=Date.now();
@@ -108,7 +139,9 @@ function render() {
     if(progressDetails.textContent!==detail)progressDetails.textContent=detail;
   }else progressSignature='';
   const model=selectedModel(),data=availability?.model===model?availability:null;
-  const warn=!!(getPreferences().warnings&&data&&data.status!=='available');
+  // Provider model catalogs are often incomplete. A missing /models entry is
+  // not proof that a model does not exist, so keep this out of the chat UI.
+  const warn=false;
   warningBox.hidden=!warn;
   if(warn){
     const signature=JSON.stringify(data);
@@ -119,6 +152,9 @@ function render() {
   }else warningSignature='';
   noticeBox.hidden=!notice||now>notice.until;
   if(!noticeBox.hidden&&noticeSignature!==notice.text){noticeSignature=notice.text;noticeBox.replaceChildren(node('small',notice.text),button('Dismiss',()=>{notice=null;render()}))}
+  const speed=outputSpeed.get(id);
+  speedBox.hidden=!speed;
+  if(speed){speedBox.textContent=`${speed.rate.toFixed(1)} tok/s · ${speed.tokens.toLocaleString()} output tokens`;speedBox.title='Average output rate for the latest response';}
 }
 function canStart() {
   return !document.hidden&&!document.querySelector('dialog[open],#zylo-settings-pane')&&
@@ -148,12 +184,20 @@ function connect(next) {
     onStart:(id,reason)=>{pending.set(id,{startedAt:Date.now(),reason});render()},
     onError:(id)=>{pending.delete(id);setNotice('Automatic checkpoint failed to start. Original context kept; use /compact to retry.')}
   });
-  unsubscribe=manager.addNotificationCallback(['turn/completed','item/completed','thread/tokenUsage/updated'],({method,params})=>{
+  unsubscribe=manager.addNotificationCallback(['turn/started','turn/completed','item/completed','thread/tokenUsage/updated'],({method,params})=>{
     const id=params.threadId;
+    if(method==='turn/started'){turnStartedAt.set(id,Date.now());return}
+    if(method==='thread/tokenUsage/updated'){
+      const tokens=outputTokens(params.tokenUsage||params.usage||params);
+      const start=turnStartedAt.get(id);
+      if(tokens!=null&&start!=null&&Date.now()>start){outputSpeed.set(id,{tokens,rate:tokens/((Date.now()-start)/1000)});render()}
+      return;
+    }
     if(method==='item/completed'&&params.item?.type==='contextCompaction'){
       confirmed.set(id,Date.now());pending.delete(id);if(confirmed.size>100)confirmed.delete(confirmed.keys().next().value);render();
     }
     if(method==='turn/completed'){
+      turnStartedAt.delete(id);
       if(params.turn?.status!=='completed')pending.delete(id);
       schedule(id);
     }
@@ -163,6 +207,7 @@ async function tick() {
   if(document.hidden)return;
   mount();
   if(window.zyloLocalManager&&manager!==window.zyloLocalManager)connect(window.zyloLocalManager);
+  restoreContextUsage();
   checkAvailability();render();
   if(polling||Date.now()-lastPoll<1500)return;
   polling=true;lastPoll=Date.now();

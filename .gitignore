@@ -15,3 +15,6 @@ providers.json
 *.keystore
 *.p12
 *.jks
+/release-id.txt
+/release-test-details.txt
+/release-test-results.txt

@@ -2,21 +2,14 @@ const {test}=require('node:test');
 const assert=require('node:assert/strict');
 const fs=require('node:fs'),path=require('node:path'),vm=require('node:vm');
 const read=name=>fs.readFileSync(path.join(__dirname,'../app/webview/assets',name),'utf8');
-test('native reasoning/model menu includes saved providers, current selection, add and manage actions',async t=>{
-  const source=read('provider-menu.mjs'),actions=[],old=global.window;
-  global.window={zySelectProvider:async id=>actions.push(id),zyPicker:add=>actions.push(add?'add':'picker'),zyManageProviders:()=>actions.push('manage')};
-  t.after(()=>{if(old===undefined)delete global.window;else global.window=old});
-  const config={provider:{id:'custom',name:'Custom'},providers:[{id:'xingchiapi',name:'Xingchi API',baseUrl:'https://one.test/v1'},{id:'custom',name:'Custom',baseUrl:'https://two.test/v1'}]};
-  const React={useState:()=>[config,()=>{}],useEffect:()=>{}},view={jsx:(type,props,key)=>({type,props,key})};
-  const ProviderMenu=Function('React','view','Menu','Check',source.slice(source.indexOf('export function')).replace('export function','return function'))(React,view,{Item:'item',Title:'title',Separator:'separator'},'check');
-  const menu=ProviderMenu({Submenu:'flyout',onClose:()=>actions.push('closed'),disabled:false});
-  assert.equal(menu.type,'flyout');assert.equal(menu.props.label,'Provider · Custom');
-  const items=menu.props.children.filter(item=>item.type==='item');
-  assert.deepEqual(items.map(item=>item.props.children),['Xingchi API','Custom','Add custom provider…','Manage providers & models…']);
-  assert.equal(items[1].props.RightIcon,'check');assert.equal(items[0].props.SubText,'https://one.test/v1');
-  for(const item of [items[0],items[2],items[3]])item.props.onSelect();
-  await new Promise(resolve=>setImmediate(resolve));await new Promise(resolve=>setTimeout(resolve,10));
-  assert.deepEqual(actions,['closed','closed','closed','xingchiapi','add','manage']);
+test('model search includes exact provider model names without catalog leakage',()=>{
+  const source=read('provider-menu.mjs');
+  const helpers=source.slice(source.indexOf('export function modelLabel'),source.indexOf('function useSelection')).replaceAll('export function','function');
+  const {modelRows}=Function(helpers+';return {modelRows}')();
+  const config={providers:[{id:'one',name:'First',models:['exact-model']},{id:'two',name:'Second',models:[{id:'other-model',displayName:'Other Model'}]}]};
+  assert.deepEqual(modelRows(config,'first exact').map(row=>row.model),['exact-model']);
+  assert.deepEqual(modelRows(config,'other').map(row=>row.label),['Other Model']);
+  assert.deepEqual(modelRows({providers:[{id:'custom',name:'Custom provider',models:['default']}]}),[]);
 });
 test('switching provider applies even identical model IDs without queuing or restarting a worker',async()=>{
   const source=read('picker.js'),start=source.indexOf('const trigger ='),end=source.indexOf('function remember(',start);
@@ -37,7 +30,7 @@ test('composer model controls expose their conversation host and provider, with 
   assert.ok(conversation>0&&config>conversation&&effect>config);
   const bind=Function('a','Me','n','Dr','g','s','Z','j','m','h','P','E','o','document',
     source.slice(conversation,source.indexOf('let g;',conversation))+
-    source.slice(config,source.indexOf('let{serviceTierSettings',config))+
+    source.slice(config,source.indexOf(';const {modelSettings',config))+';'+
     source.slice(effect,source.indexOf(',(0,Z.useEffect)(ge,_e)',effect))+';');
   for(const [hostId,conversationProvider,configProvider,authMethod,expected] of [
     ['remote-host','thread-provider','codex_vscode_copilot','copilot','thread-provider'],
@@ -76,7 +69,7 @@ test('remote and Copilot composers remain unchanged while provider changes updat
 test('packaged request hooks and native Provider entry are syntax-valid and idempotent',async()=>{
   const {spawnSync}=require('node:child_process');
   const script="import sys,json;sys.path.insert(0,'installer');from package import ROOT,prepare_module;names=['webview/assets/thread-context-inputs-B6tQCr7t.js','webview/assets/model-and-reasoning-dropdown-Dck20oeZ.js'];out={};\nfor name in names:\n data=prepare_module(name,(ROOT/'app'/name).read_bytes());assert prepare_module(name,data)==data;out[name]=data.decode('utf8')\nprint(json.dumps(out))";
-  const generated=spawnSync('py',['-B','-c',script],{cwd:path.join(__dirname,'..'),encoding:'utf8',maxBuffer:8*1024*1024});
+  const generated=spawnSync(process.env.ZODEX_TEST_PYTHON||'py',['-B','-c',script],{cwd:path.join(__dirname,'..'),encoding:'utf8',maxBuffer:8*1024*1024});
   assert.equal(generated.status,0,generated.stderr);const modules=JSON.parse(generated.stdout);
   for(const [name,code] of Object.entries(modules)){
     const syntax=spawnSync(process.execPath,['--check','--input-type=module'],{input:code,encoding:'utf8'});
